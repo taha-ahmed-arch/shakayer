@@ -278,7 +278,8 @@ select{appearance:none;background-image:url("data:image/svg+xml;utf8,<svg xmlns=
 .stmt tr.open td{color:var(--muted);background:#fafbfa}
 .stmt-note{font-size:11.5px;color:var(--muted);margin-top:14px;line-height:1.7}
 @font-face{font-family:'ArefRuqaa';src:url('aref-ruqaa-bold.woff2') format('woff2');font-weight:700;font-style:normal;font-display:swap}
-.inv-logo{width:168px;max-width:62%;height:auto;display:block;margin:0 0 6px}
+.inv-logo{width:300px;max-width:100%;height:auto;display:block;margin:0 0 8px}
+.stmt-head>div:first-child{flex:1 1 auto;min-width:0}
 .stmt-paper{position:relative}
 .inv-content{position:relative;z-index:1}
 .inv-wm{position:absolute;top:50%;left:50%;width:70%;max-width:none;height:auto;transform:translate(-50%,-50%);opacity:var(--wm-op,.18);pointer-events:none;z-index:0;user-select:none}
@@ -291,8 +292,10 @@ select{appearance:none;background-image:url("data:image/svg+xml;utf8,<svg xmlns=
   .stmt th,.stmt td{padding:6px 3px}
   .stmt td.c-date,.stmt td.c-no,.stmt th.c-date{white-space:nowrap}
   .stmt-head h2{font-size:16px}
+  .inv-logo{width:210px;max-width:100%}
 }
 @media print{
+  .inv-logo{width:330px;max-width:100%;margin-bottom:10px}
   @page{size:A4;margin:12mm}
   body{background:#fff !important}
   .app,.topbar,.tabbar,.lock,.backdrop,.sheet,.toast,.warn,.stmt-actions,.stmt-hint{display:none !important}
@@ -399,6 +402,14 @@ function itemPurchases(state, itemId){
    الكميات في سجلات الشراء والبيع بتتخزن بالوحدة اللي اتكتبت + معاملها، والحسابات كلها بالوحدة الأساسية. */
 var UNIT_PRESETS = ['شكارة', 'كيلو', 'طن'];
 function itemBaseUnit(it){ return (it && it.baseUnit) || 'شكارة'; }
+/* وحدة مشتركة لمجموعة أصناف: الوحدة نفسها لو كلها واحدة، وإلا وحدات مختلفة */
+function unitMixLabel(units){
+  var set = {};
+  (units || []).forEach(function(u){ if (u) set[u] = 1; });
+  var keys = Object.keys(set);
+  if (!keys.length) return 'شكارة';
+  return keys.length === 1 ? keys[0] : 'وحدات مختلفة';
+}
 function itemUnit(it, which){
   if (!it) return 'شكارة';
   var u = which === 'buy' ? it.buyUnit : it.sellUnit;
@@ -785,8 +796,8 @@ function insights(state, todayISO){
     var last = null;
     state.sales.forEach(function(sl){ if (sl.itemId === r.id && (!last || sl.date > last)) last = sl.date; });
     var days = last ? dayDiff(last, todayISO) : null;
-    if (days === null) out.push({ level: 'warn', t: 'مخزون واقف: ' + esc(r.name) + ' فيه ' + fmt(r.left) + ' شيكارة ومتباعش ولا مرة.', a: 'tab', tab: 'stock' });
-    else if (days > 60) out.push({ level: 'warn', t: 'مخزون واقف: ' + esc(r.name) + ' فيه ' + fmt(r.left) + ' شيكارة وآخر بيع من ' + days + ' يوم.', a: 'tab', tab: 'stock' });
+    if (days === null) out.push({ level: 'warn', t: 'مخزون واقف: ' + esc(r.name) + ' فيه ' + fmt(r.left) + ' ' + esc(itemBaseUnit(itemObj(r.id))) + ' ومتباعش ولا مرة.', a: 'tab', tab: 'stock' });
+    else if (days > 60) out.push({ level: 'warn', t: 'مخزون واقف: ' + esc(r.name) + ' فيه ' + fmt(r.left) + ' ' + esc(itemBaseUnit(itemObj(r.id))) + ' وآخر بيع من ' + days + ' يوم.', a: 'tab', tab: 'stock' });
   });
   var series = monthlySeries(state, 6, todayISO).filter(function(m){ return m.count > 0; });
   if (series.length >= 3){
@@ -1281,7 +1292,7 @@ function viewDash(){
   if (topStock.length){
     h += '<div class="card"><h3>المخزون <span class="sub">قيمة بالتكلفة</span></h3>' +
       topStock.map(function(r){
-        return '<div class="kv"><span class="k">' + esc(r.name) + '</span><span class="v">' + fmt(r.left) + ' شيكارة</span></div>';
+        return '<div class="kv"><span class="k">' + esc(r.name) + '</span><span class="v">' + fmt(r.left) + ' ' + esc(itemBaseUnit(itemObj(r.id))) + '</span></div>';
       }).join('') + '</div>';
   }
   h += helpCard(true);
@@ -1383,7 +1394,7 @@ function purchasesSummaryHTML(){
   return stripHTML([
     { k: 'مشتريات معروضة', v: fmt(tot), d: arPlural(rows.length, 'عملية', 'عمليتين', 'عمليات') },
     { k: 'مصاريف إضافية', v: fmt(extra), d: 'نقل وتنزيل وتحميل' },
-    { k: 'هالك', v: fmt(waste), d: 'ناقص من الكمية' },
+    { k: 'هالك', v: fmt(waste), d: waste > 0 ? 'ناقص من الكمية (' + unitMixLabel(rows.filter(function(p){ return purWasteQty(p) > 0; }).map(function(p){ return itemBaseUnit(itemObj(p.itemId)); })) + ')' : 'ناقص من الكمية' },
     { k: 'التكلفة الحقيقية', v: fmt(tot + extra), d: 'البضاعة + المصاريف', cls: 'pos' },
     { k: 'المدفوع منها', v: fmt(paid), d: tot > 0 ? fmt((paid / tot) * 100) + '% من البضاعة' : '' },
     { k: 'المتبقي للموردين', v: fmt(tot - paid), d: 'من العمليات دي', cls: (tot - paid) > 0 ? 'neg' : '' }
@@ -1510,14 +1521,15 @@ function openStockItem(itemId){
   var it = itemObj(itemId);
   if (!it) return;
   var led = stockLedger(state, itemId);
-  var pb = qtyParts(led.bought), ps = qtyParts(led.sold), pl = qtyParts(led.left);
+  var bu = itemBaseUnit(it);
+  var pb = qtyParts(led.bought, bu), ps = qtyParts(led.sold, bu), pl = qtyParts(led.left, bu);
   var html = '<div class="strip">' +
       '<div class="cell"><span class="k">إجمالي المشترى</span><span class="v">' + pb.big + '</span><span class="d">' + pb.sub + '</span></div>' +
       '<div class="cell"><span class="k">إجمالي المبيع</span><span class="v">' + ps.big + '</span><span class="d">' + ps.sub + '</span></div>' +
       '<div class="cell"><span class="k">المتبقي</span><span class="v">' + pl.big + '</span><span class="d">' + pl.sub + '</span></div>' +
     '</div>' +
     '<div class="strip two">' +
-      '<div class="cell"><span class="k">متوسط التكلفة</span><span class="v">' + fmt(led.avg) + '</span><span class="d">ج.م للشيكارة</span></div>' +
+      '<div class="cell"><span class="k">متوسط التكلفة</span><span class="v">' + fmt(led.avg) + '</span><span class="d">ج.م لل' + esc(bu) + '</span></div>' +
       '<div class="cell"><span class="k">قيمة المخزون</span><span class="v">' + fmt(led.value) + '</span><span class="d">ج.م بالتكلفة</span></div>' +
     '</div>' +
     '<h3 style="font-size:13px;margin:14px 0 6px">حركة الصنف (' + led.count + ')</h3>' +
@@ -1526,7 +1538,7 @@ function openStockItem(itemId){
       ? '<p class="tiny muted" style="margin-bottom:8px;color:var(--neg)">في حركات رصيدها طلع سالب: يعني اتباع أكتر من اللي اتشرى لحد الحركة دي.</p>'
       : '') +
     '<div class="list">' + (led.rows.length ? led.rows.map(function(e){
-      var q = qtyParts(e.qty), bal = qtyParts(e.balance);
+      var q = qtyParts(e.qty, bu), bal = qtyParts(e.balance, bu);
       var isBuy = e.kind === 'buy';
       var party = isBuy ? supplierName(e.party) : customerName(e.party);
       return '<button class="row" data-action="' + (isBuy ? 'editPurchase' : 'editSale') + '" data-id="' + e.id + '">' +
@@ -1773,11 +1785,11 @@ function openPurchase(p){
     '<div class="two">' +
       '<div class="field"><label>الهالك</label><select name="wasteMode">' +
         '<option value="pct"' + ((p && p.wasteMode === 'qty') ? '' : ' selected') + '>نسبة %</option>' +
-        '<option value="qty"' + ((p && p.wasteMode === 'qty') ? ' selected' : '') + '>كمية (شيكارة)</option>' +
+        '<option value="qty" id="purWasteOpt"' + ((p && p.wasteMode === 'qty') ? ' selected' : '') + '>كمية (' + esc(itemUnit(itemObj(itemSel), 'buy')) + ')</option>' +
       '</select></div>' +
       '<div class="field"><label>قيمة الهالك</label><input type="number" name="wasteVal" inputmode="decimal" step="any" min="0" value="' + (p && p.wasteVal ? p.wasteVal : '') + '" placeholder="0"></div>' +
     '</div>' +
-    '<p class="tiny muted" style="margin:-6px 0 10px">المصاريف والهالك بيتحسبوا على تكلفة الشحنة. الهالك بينقص الكمية اللي في المخزون، فتكلفة الشيكارة الحقيقية بتطلع على الصافي.</p>' +
+    '<p class="tiny muted" style="margin:-6px 0 10px">المصاريف والهالك بيتحسبوا على تكلفة الشحنة. الهالك بينقص الكمية اللي في المخزون، فتكلفة الوحدة الحقيقية بتطلع على الصافي.</p>' +
     '<div class="preview" id="purchasePreview"></div>' +
     '<div class="field"><label>المدفوع (ج.م)</label><input type="number" name="paid" inputmode="decimal" step="any" min="0" value="' + (p ? p.paid : '') + '" placeholder="0"></div>' +
     '<div class="btn-row" style="margin-top:-4px"><button type="button" class="btn btn-ghost" data-action="fillPaid" data-val="full">دفع الكل</button><button type="button" class="btn btn-ghost" data-action="fillPaid" data-val="none">مدفعش حاجة</button></div>' +
@@ -1863,7 +1875,7 @@ function openItem(item){
     '</div>' +
     '<div class="field"><label>عدد الخيوط</label><input type="text" name="mesh" value="' + esc(v.mesh || '') + '" placeholder="10×10"></div>' +
     '<div class="two">' +
-      '<div class="field"><label>سعر السوق للشيكارة</label><input type="number" name="marketPrice" inputmode="decimal" step="any" value="' + (v.marketPrice || '') + '" placeholder="9.20"></div>' +
+      '<div class="field"><label>سعر السوق للوحدة الأساسية</label><input type="number" name="marketPrice" inputmode="decimal" step="any" value="' + (v.marketPrice || '') + '" placeholder="9.20"></div>' +
       '<div class="field"><label>حد إعادة الطلب</label><input type="number" name="minStock" inputmode="decimal" step="any" value="' + (v.minStock || '') + '" placeholder="2000"></div>' +
     '</div>' +
     '<div class="card" style="margin:0 0 12px;padding:12px">' +
@@ -2139,8 +2151,8 @@ function openItemPrices(itemId){
   var st = priceStatsForItem(itemId);
   var market = toNum(it.marketPrice);
   var rows = [];
-  st.sells.forEach(function(s){ rows.push({ d: s.date, type: 'بيع', who: customerName(s.customerId), qty: s.qty, price: s.price, id: s.id, act: 'editSale' }); });
-  st.buys.forEach(function(p){ rows.push({ d: p.date, type: 'شراء', who: supplierName(p.supplierId), qty: p.qty, price: p.price, id: p.id, act: 'editPurchase' }); });
+  st.sells.forEach(function(s){ rows.push({ d: s.date, type: 'بيع', who: customerName(s.customerId), qty: s.qty, unit: recUnit(s, 'sell'), price: s.price, id: s.id, act: 'editSale' }); });
+  st.buys.forEach(function(p){ rows.push({ d: p.date, type: 'شراء', who: supplierName(p.supplierId), qty: p.qty, unit: recUnit(p, 'buy'), price: p.price, id: p.id, act: 'editPurchase' }); });
   rows.sort(function(a, b){ return a.d < b.d ? 1 : a.d > b.d ? -1 : 0; });
   var html = '<div class="card" style="box-shadow:none;border:1px solid var(--line)">' +
     '<div class="kv"><span class="k">متوسط التكلفة الحالي</span><span class="v">' + fmt(st.avg) + '</span></div>' +
@@ -2151,7 +2163,7 @@ function openItemPrices(itemId){
     '<div class="card" style="box-shadow:none;border:1px solid var(--line);margin-top:10px"><h3 style="font-size:13px">تطور السعر</h3>' + (priceSpark(st.buys, st.sells) || '<p class="small muted">محتاج عمليتين على الأقل عشان يترسم.</p>') + '</div>' +
     '<div class="card" style="box-shadow:none;border:1px solid var(--line)"><h3 style="font-size:13px">حاسبة سعر البيع</h3>' +
       '<div class="two">' +
-        '<div class="field" style="margin-bottom:0"><label>التكلفة للشيكارة</label><input type="number" id="calcCost" inputmode="decimal" step="any" value="' + round2(st.avg) + '"></div>' +
+        '<div class="field" style="margin-bottom:0"><label>التكلفة لل' + esc(itemBaseUnit(it)) + '</label><input type="number" id="calcCost" inputmode="decimal" step="any" value="' + round2(st.avg) + '"></div>' +
         '<div class="field" style="margin-bottom:0"><label>هامش مطلوب %</label><input type="number" id="calcMargin" inputmode="decimal" step="any" value="15"></div>' +
       '</div>' +
       '<div class="preview" id="calcOut" style="margin-top:10px"></div>' +
@@ -2160,7 +2172,7 @@ function openItemPrices(itemId){
     '<div class="list">' + (rows.length ? rows.slice(0, 60).map(function(r){
       return '<button class="row" data-action="' + r.act + '" data-id="' + r.id + '">' +
         '<span class="l1"><span class="title">' + r.type + ' — ' + esc(r.who) + '</span><span class="amt">' + fmt(r.price) + '</span></span>' +
-        '<span class="l2">' + dmy(r.d) + ' • ' + fmt(r.qty) + ' شيكارة • الإجمالي ' + fmt(toNum(r.qty) * toNum(r.price)) + '</span></button>';
+        '<span class="l2">' + dmy(r.d) + ' • ' + fmt(r.qty) + ' ' + esc(r.unit) + ' • الإجمالي ' + fmt(toNum(r.qty) * toNum(r.price)) + '</span></button>';
     }).join('') : '<p class="small muted">مفيش عمليات على الصنف ده.</p>') + '</div>' +
     '<div class="sep"></div><button class="btn btn-ghost" data-action="editItem" data-id="' + itemId + '">تعديل الصنف وسعر السوق</button>';
   openSheet(it.name, html);
@@ -2185,9 +2197,9 @@ function openMarketForm(itemId){
   if (!it) return;
   openSheet('سعر السوق • ' + it.name,
     '<form id="formMarket" data-id="' + itemId + '">' +
-      '<p class="small muted" style="margin-bottom:12px">سجّل سعر الشيكارة في السوق. السعر مش بيغيّر تكلفتك — تكلفتك هي اللي دفعتها فعلاً — بس بيوريك السوق رايح فين مقارنة بتكلفتك.</p>' +
+      '<p class="small muted" style="margin-bottom:12px">سجّل سعر ال' + esc(itemBaseUnit(it)) + ' في السوق. السعر مش بيغيّر تكلفتك — تكلفتك هي اللي دفعتها فعلاً — بس بيوريك السوق رايح فين مقارنة بتكلفتك.</p>' +
       '<div class="field"><label>التاريخ</label><input type="date" name="date" value="' + todayISO() + '"></div>' +
-      '<div class="field"><label>سعر الشيكارة في السوق (ج.م)</label><input type="number" name="price" inputmode="decimal" step="any" min="0" value="' + (toNum(it.marketPrice) || '') + '"></div>' +
+      '<div class="field"><label>سعر ' + esc(itemBaseUnit(it)) + ' في السوق (ج.م)</label><input type="number" name="price" inputmode="decimal" step="any" min="0" value="' + (toNum(it.marketPrice) || '') + '"></div>' +
       '<button class="btn btn-primary" type="submit">حفظ السعر</button>' +
     '</form>');
 }
@@ -2215,7 +2227,7 @@ function updateCalc(){
   if (!cost || !mar || !out) return;
   var c = toNum(cost.value), m = toNum(mar.value);
   var price = c * (1 + m / 100);
-  out.innerHTML = '<span>سعر البيع المقترح: <b>' + fmt(price) + '</b> ج.م</span><span>ربح الشيكارة: <b>' + pf(price - c) + '</b> ج.م</span>';
+  out.innerHTML = '<span>سعر البيع المقترح: <b>' + fmt(price) + '</b> ج.م</span><span>الربح للوحدة: <b>' + pf(price - c) + '</b> ج.م</span>';
 }
 function marketCardHTML(itemId){
   var rows = marketRowsFor(itemId);
@@ -2230,8 +2242,8 @@ function marketCardHTML(itemId){
   } else {
     h += lineSVG(rows.slice(-12).map(function(r){ return toNum(r.price); })) +
       '<div class="kv"><span class="k">آخر سعر سوق</span><span class="v">' + fmt(last.price) + ' • ' + dmy(last.date) + '</span></div>' +
-      '<div class="kv"><span class="k">تكلفتك الحقيقية للشيكارة</span><span class="v">' + fmt(cost) + '</span></div>' +
-      '<div class="kv"><span class="k">لو بعت النهاردة تكسب للشيكارة</span><span class="v">' + (perSack === null ? '—' : pf(perSack)) + '</span></div>' +
+      '<div class="kv"><span class="k">تكلفتك الحقيقية لل' + esc(itemBaseUnit(it)) + '</span><span class="v">' + fmt(cost) + '</span></div>' +
+      '<div class="kv"><span class="k">لو بعت النهاردة تكسب لل' + esc(itemBaseUnit(it)) + '</span><span class="v">' + (perSack === null ? '—' : pf(perSack)) + '</span></div>' +
       '<p class="tiny muted" style="margin-top:8px">ده مؤشر بس. الأرباح اللي في التطبيق بتيجي من البيوع اللي حصلت فعلاً، مش من سعر السوق.</p>';
   }
   h += '<button class="btn btn-ghost" data-action="marketForm" data-id="' + itemId + '">تسجيل سعر السوق</button></div>';
@@ -2269,7 +2281,7 @@ function openCustomerPrices(cid){
       var market = it ? toNum(it.marketPrice) : 0;
       return '<div class="row" style="cursor:default">' +
         '<span class="l1"><span class="title">' + esc(itemName(k)) + '</span><span class="amt">' + fmt(last.price) + '</span></span>' +
-        '<span class="l2">' + dmy(last.date) + ' • ' + fmt(last.qty) + ' شيكارة</span>' +
+        '<span class="l2">' + dmy(last.date) + ' • ' + fmt(last.qty) + ' ' + esc(recUnit(last, 'sell')) + '</span>' +
         '<span class="l3"><span class="badges" style="margin:0">' +
           (otherLast ? '<span class="badge">آخر سعر لغيره ' + fmt(otherLast.price) + '</span>' : '') +
           (market > 0 ? '<span class="badge">السوق ' + fmt(market) + '</span>' : '') +
@@ -2788,6 +2800,8 @@ function syncUnitLabels(form){
   var pEl = document.getElementById(kind === 'buy' ? 'purPriceUnit' : 'salePriceUnit');
   if (qEl) qEl.textContent = u;
   if (pEl) pEl.textContent = u;
+  var wEl = document.getElementById('purWasteOpt');
+  if (wEl && kind === 'buy') wEl.textContent = 'كمية (' + u + ')';
 }
 document.addEventListener('change', function(e){
   var el = e.target;
@@ -3425,7 +3439,7 @@ function viewReport(){
         stat('هامش الأسبوع', r.wMarginPct, 'نسبة من المبيعات', '') +
         stat('عملاء جداد', r.newCust, 'أول تعامل في الأسبوع ده', r.newCust > 0 ? 'pos' : '') +
         stat('أصناف اتحركت', r.movedItems, 'من ' + r.totalItems + ' صنف', r.movedItems > 0 ? 'pos' : '') +
-        stat('كمية اتباعت', r.wQty, 'شيكارة', '') +
+        stat('كمية اتباعت', r.wQty, unitMixLabel(state.sales.map(function(s){ return itemBaseUnit(itemObj(s.itemId)); })), '') +
       '</div></div>';
 
   h += '<div class="card"><h3>الشهر ده</h3>';
@@ -3548,7 +3562,7 @@ function viewBatches(){
     var cls = b.soldQty <= 0 ? '' : (b.profit >= 0 ? 'pos' : 'neg');
     return '<div class="row" style="cursor:default">' +
       '<span class="l1"><span class="title">' + esc(itemName(b.itemId)) + '</span><span class="amt">' + (b.soldQty > 0 ? pf(b.profit) : '—') + '</span></span>' +
-      '<span class="l2">' + dmy(b.date) + ' • ' + esc(supplierName(b.supplierId)) + ' • ' + fmt(b.bought) + ' شيكارة بتكلفة ' + fmt(b.unit) + '</span>' +
+      '<span class="l2">' + dmy(b.date) + ' • ' + esc(supplierName(b.supplierId)) + ' • ' + fmt(b.bought) + ' ' + esc(itemBaseUnit(itemObj(b.itemId))) + ' بتكلفة ' + fmt(b.unit) + '</span>' +
       '<span class="l3"><span class="badges" style="margin:0">' +
         '<span class="badge">اتباع ' + fmt(b.soldQty) + '</span>' +
         '<span class="badge">فاضل ' + fmt(b.remaining) + '</span>' +
@@ -3593,7 +3607,7 @@ function viewRanking(){
     var share = totalRev > 0 ? (r.sales / totalRev) * 100 : 0;
     return '<button class="row" data-action="partyDetail" data-kind="customer" data-id="' + r.id + '">' +
       '<span class="l1"><span class="title">' + (i + 1) + '. ' + esc(r.name) + '</span><span class="amt">' + pf(r.margin) + '</span></span>' +
-      '<span class="l2">مبيعات ' + fmt(r.sales) + ' • ' + fmt(r.qty) + ' شيكارة • ' + r.count + ' صفقة</span>' +
+      '<span class="l2">مبيعات ' + fmt(r.sales) + ' • ' + fmt(r.qty) + ' ' + esc(unitMixLabel(state.sales.filter(function(s){ return s.customerId === r.id; }).map(function(s){ return itemBaseUnit(itemObj(s.itemId)); }))) + ' • ' + r.count + ' صفقة</span>' +
       '<span class="l3"><span class="badges" style="margin:0">' +
         '<span class="badge">' + fmt(share) + '% من مبيعاتك</span>' +
         (r.balance > 0.5 ? '<span class="badge neg">عليه ' + fmt(r.balance) + '</span>' : '<span class="badge pos">مسدد</span>') +
@@ -3693,7 +3707,7 @@ function showStatement(kind, cid, from, to){
       '<div><h2>كشف حساب ' + (isCust ? 'عميل' : 'مورد') + '</h2><div class="sub">' + esc(c.name) + '</div>' + (c.phone ? '<div class="sub">' + esc(c.phone) + '</div>' : '') + '</div>' +
       '<div class="stmt-side">دفتر الشكاير<br>تاريخ الكشف: ' + dmy(todayISO()) + '</div>' +
     '</div>' +
-    '<div class="stmt-meta">الفترة: ' + period + ' • عدد العمليات: ' + list.length + ' • إجمالي الكمية: ' + fmt(sumQty) + ' شيكارة</div>' +
+    '<div class="stmt-meta">الفترة: ' + period + ' • عدد العمليات: ' + list.length + ' • إجمالي الكمية: ' + fmt(sumQty) + ' ' + esc(unitMixLabel(list.map(function(x){ return itemBaseUnit(itemObj(x.itemId)); }))) + '</div>' +
     '<table><thead><tr><th class="n c-no">#</th><th class="c-date">التاريخ</th><th>البيان</th><th class="n">الكمية</th><th class="n c-price">السعر</th><th class="n">الإجمالي</th><th class="n">المدفوع</th><th class="n">الرصيد</th></tr></thead><tbody>' +
       '<tr class="open"><td class="n c-no">—</td><td class="c-date">—</td><td>رصيد سابق (قبل الفترة)</td><td class="n"></td><td class="n c-price"></td><td class="n"></td><td class="n"></td><td class="n">' + fmt(opening) + '</td></tr>' +
       (body || '<tr><td colspan="8" style="text-align:center;color:#777">مفيش عمليات في الفترة دي</td></tr>') +
