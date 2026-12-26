@@ -1750,7 +1750,7 @@ function openPartyDetail(kind, id){
     }).join('') : '<p class="small muted">مفيش عمليات.</p>') + '</div>' +
     '<div class="sep"></div>' +
     '<button class="btn btn-ghost" data-action="editParty" data-kind="' + kind + '" data-id="' + id + '">تعديل بيانات ال' + (isCust ? 'عميل' : 'مورد') + '</button>' +
-    (isCust ? '<button class="btn btn-ghost" data-action="statement" data-id="' + id + '">كشف حساب (مدة معينة)</button>' : '') +
+    '<button class="btn btn-ghost" data-action="statement" data-kind="' + kind + '" data-id="' + id + '">كشف حساب (مدة معينة)</button>' +
     '<button class="btn btn-primary" data-action="' + (isCust ? 'newSale' : 'newPurchase') + '">' + (isCust ? 'بيعة جديدة' : 'شراء جديد') + '</button>';
   openSheet(p.name, html);
 }
@@ -2384,7 +2384,7 @@ document.addEventListener('click', function(e){
     case 'newParty': openParty(kind, null); break;
     case 'editParty': openParty(kind, byId(kind === 'customer' ? state.customers : state.suppliers, id)); break;
     case 'partyDetail': openPartyDetail(kind, id); break;
-    case 'statement': openStatementForm(id); break;
+    case 'statement': openStatementForm(kind, id); break;
     case 'printStatement': window.print(); break;
     case 'closeStatement': closeStatement(); break;
     case 'newExpense': openExpense(null); break;
@@ -2480,6 +2480,7 @@ document.addEventListener('input', function(e){
   }
   if (e.target.id === 'calcCost' || e.target.id === 'calcMargin'){ updateCalc(); return; }
   if (e.target.closest && e.target.closest('#formCalcBuy')){ updateCalcBuy(); return; }
+  if (e.target.id === 'calcBatchSel'){ applyCalcBatch(e.target.value); return; }
   var form = e.target.closest('form');
   if (!form) return;
   if (form.id === 'formSale') updateSalePreview(form);
@@ -2775,8 +2776,14 @@ function viewReport(){
 
 /* ================= حاسبة الشراء ================= */
 function viewCalc(){
+  var batches = state.purchases.slice().sort(function(a, b){ return String(a.date) < String(b.date) ? 1 : -1; }).slice(0, 40);
+  var opts = '<option value="">— إدخال يدوي —</option>' + batches.map(function(p){
+    return '<option value="' + p.id + '">' + esc(itemName(p.itemId)) + ' • ' + dmy(p.date) + ' • ' + fmt(p.qty) + ' شيكارة</option>';
+  }).join('');
   return subHead('حاسبة الشراء') +
     '<div class="card"><h3>قبل ما تشتري: أقل سعر تبيع بيه</h3>' +
+    (batches.length ? '<div class="field"><label>اختار شحنة مسجلة (اختياري)</label><select name="batchSel" id="calcBatchSel">' + opts + '</select></div>' +
+      '<p class="tiny muted" style="margin:-6px 0 10px">لو اخترت شحنة، الحاسبة بتجيب الكمية وسعر الشراء والمصاريف والهالك من اللي سجلته، وانت تكتب نسبة الربح بس.</p>' : '') +
     '<form id="formCalcBuy">' +
       '<div class="two">' +
         '<div class="field"><label>الكمية (ألف شيكارة)</label><input type="number" name="qtyK" inputmode="decimal" step="any" min="0" placeholder="10"></div>' +
@@ -2791,9 +2798,29 @@ function viewCalc(){
         '<div class="field"><label>الربح المطلوب %</label><input type="number" name="marginPct" inputmode="decimal" step="any" min="0" placeholder="15"></div>' +
       '</div>' +
     '</form>' +
+    '<div class="preview" id="calcBatchInfo" style="margin-top:6px"></div>' +
     '<div class="preview" id="calcBuyPreview"></div>' +
     '<p class="tiny muted" style="margin-top:10px">كل التكلفة (بضاعة + نقل + تخزين) بتتوزع على الكمية الصافية بعد الهالك، وبعدها بنضيف نسبة ربحك.</p>' +
     '</div>';
+}
+function applyCalcBatch(id){
+  var f = document.getElementById('formCalcBuy');
+  var box = document.getElementById('calcBatchInfo');
+  var p = state.purchases.filter(function(x){ return x.id === id; })[0];
+  if (!f) return;
+  if (!p){
+    if (box) box.innerHTML = '';
+    return;
+  }
+  var qty = toNum(p.qty);
+  f.elements['qtyK'].value = round2(qty / 1000);
+  f.elements['priceK'].value = round2(toNum(p.price) * 1000);
+  f.elements['transport'].value = round2(purExtra(p));
+  f.elements['storage'].value = 0;
+  f.elements['wastePct'].value = qty > 0 ? round2((purWasteQty(p) / qty) * 100) : 0;
+  if (!toNum(f.elements['marginPct'].value)) f.elements['marginPct'].value = 15;
+  updateCalcBuy();
+  if (box) box.innerHTML = '<span>من الشحنة: <b>' + fmt(qty) + '</b> شيكارة • تكلفتها الحقيقية <b>' + fmt(purLanded(p)) + '</b> ج.م • <b>' + fmt(purUnitCost(p)) + '</b> ج.م للشيكارة</span>';
 }
 function updateCalcBuy(){
   var f = document.getElementById('formCalcBuy');
@@ -2905,27 +2932,31 @@ function viewWarnings(){
 }
 
 /* ================= كشف حساب عميل ================= */
-function openStatementForm(cid){
-  var c = byId(state.customers, cid);
-  if (!c) return;
-  var dates = state.sales.filter(function(s){ return s.customerId === cid; })
-    .map(function(s){ return s.date; }).sort();
+function openStatementForm(kind, cid){
+  var isCust = kind !== 'supplier';
+  var party = byId(isCust ? state.customers : state.suppliers, cid);
+  if (!party) return;
+  var src = isCust
+    ? state.sales.filter(function(s){ return s.customerId === cid; })
+    : state.purchases.filter(function(p){ return p.supplierId === cid; });
+  var dates = src.map(function(r){ return r.date; }).sort();
   var from = dates.length ? dates[0] : todayISO();
-  var html = '<form id="formStatement" data-id="' + cid + '">' +
-    '<p class="small muted" style="margin-bottom:12px">اختار الفترة، وهيتعملك كشف بكل العمليات بتواريخها والرصيد بعد كل عملية، مع إجمالي المبيعات والمدفوع والباقي.</p>' +
+  var html = '<form id="formStatement" data-id="' + cid + '" data-kind="' + (isCust ? 'customer' : 'supplier') + '">' +
+    '<p class="small muted" style="margin-bottom:12px">اختار الفترة، وهيتعملك كشف بكل العمليات بتواريخها والرصيد بعد كل عملية، مع إجمالي الكمية وإجمالي الفلوس والمدفوع والباقي.</p>' +
     '<div class="field"><label>من تاريخ</label><input type="date" name="from" value="' + esc(from) + '"></div>' +
     '<div class="field"><label>إلى تاريخ</label><input type="date" name="to" value="' + todayISO() + '"></div>' +
     '<button class="btn btn-primary" type="submit">اعرض الكشف</button>' +
   '</form>';
-  openSheet('كشف حساب • ' + c.name, html);
+  openSheet('كشف حساب • ' + party.name, html);
 }
 function saveStatementForm(form){
   var cid = form.dataset.id;
+  var kind = form.dataset.kind === 'supplier' ? 'supplier' : 'customer';
   var from = fv(form, 'from') || '';
   var to = fv(form, 'to') || '';
   if (from && to && from > to){ toast('تاريخ البداية بعد تاريخ النهاية'); return; }
   closeSheet();
-  setTimeout(function(){ showStatement(cid, from, to); }, 200);
+  setTimeout(function(){ showStatement(kind, cid, from, to); }, 200);
 }
 function closeStatement(){
   var el = document.getElementById('stmtView');
@@ -2933,10 +2964,13 @@ function closeStatement(){
   el.classList.add('hidden');
   el.innerHTML = '';
 }
-function showStatement(cid, from, to){
-  var c = byId(state.customers, cid);
+function showStatement(kind, cid, from, to){
+  var isCust = kind !== 'supplier';
+  var c = byId(isCust ? state.customers : state.suppliers, cid);
   if (!c) return;
-  var rows = state.sales.filter(function(s){ return s.customerId === cid; })
+  var rows = (isCust
+      ? state.sales.filter(function(s){ return s.customerId === cid; })
+      : state.purchases.filter(function(p){ return p.supplierId === cid; }))
     .slice().sort(function(a, b){ return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
   var opening = 0, list = [];
   rows.forEach(function(r){
@@ -2945,9 +2979,9 @@ function showStatement(cid, from, to){
     if (to && r.date > to) return;
     list.push({ r: r, total: total, paid: paid });
   });
-  var run = opening, sumTotal = 0, sumPaid = 0;
+  var run = opening, sumTotal = 0, sumPaid = 0, sumQty = 0;
   var body = list.map(function(x, i){
-    run += x.total - x.paid; sumTotal += x.total; sumPaid += x.paid;
+    run += x.total - x.paid; sumTotal += x.total; sumPaid += x.paid; sumQty += toNum(x.r.qty);
     return '<tr>' +
       '<td class="n c-no">' + (i + 1) + '</td>' +
       '<td class="c-date">' + dmy(x.r.date) + '</td>' +
@@ -2960,8 +2994,8 @@ function showStatement(cid, from, to){
     '</tr>';
   }).join('');
   var period = (from ? dmy(from) : 'البداية') + ' — ' + (to ? dmy(to) : 'النهاردة');
-  var close = run > 0.005 ? 'الباقي على العميل: ' + fmt(run) + ' ج.م'
-    : run < -0.005 ? 'دفع زيادة: ' + fmt(-run) + ' ج.م'
+  var close = run > 0.005 ? (isCust ? 'الباقي على العميل: ' : 'الباقي للمورد: ') + fmt(run) + ' ج.م'
+    : run < -0.005 ? (isCust ? 'دفع زيادة: ' : 'دفعت زيادة للمورد: ') + fmt(-run) + ' ج.م'
     : 'الحساب مسدد بالكامل';
   var html = '<div class="stmt-paper">' +
     '<div class="stmt-actions">' +
@@ -2970,16 +3004,16 @@ function showStatement(cid, from, to){
     '</div>' +
     '<p class="stmt-hint">زرار «حفظ PDF» بيفتح نافذة الطباعة، اختار منها «حفظ كملف PDF». الزرار ده مش بيطبع.</p>' +
     '<div class="stmt-head">' +
-      '<div><h2>كشف حساب</h2><div class="sub">' + esc(c.name) + '</div>' + (c.phone ? '<div class="sub">' + esc(c.phone) + '</div>' : '') + '</div>' +
+      '<div><h2>كشف حساب ' + (isCust ? 'عميل' : 'مورد') + '</h2><div class="sub">' + esc(c.name) + '</div>' + (c.phone ? '<div class="sub">' + esc(c.phone) + '</div>' : '') + '</div>' +
       '<div class="stmt-side">دفتر الشكاير<br>تاريخ الكشف: ' + dmy(todayISO()) + '</div>' +
     '</div>' +
-    '<div class="stmt-meta">الفترة: ' + period + ' • عدد العمليات: ' + list.length + '</div>' +
+    '<div class="stmt-meta">الفترة: ' + period + ' • عدد العمليات: ' + list.length + ' • إجمالي الكمية: ' + fmt(sumQty) + ' شيكارة</div>' +
     '<table><thead><tr><th class="n c-no">#</th><th class="c-date">التاريخ</th><th>البيان</th><th class="n">الكمية</th><th class="n c-price">السعر</th><th class="n">الإجمالي</th><th class="n">المدفوع</th><th class="n">الرصيد</th></tr></thead><tbody>' +
       '<tr class="open"><td class="n c-no">—</td><td class="c-date">—</td><td>رصيد سابق (قبل الفترة)</td><td class="n"></td><td class="n c-price"></td><td class="n"></td><td class="n"></td><td class="n">' + fmt(opening) + '</td></tr>' +
       (body || '<tr><td colspan="8" style="text-align:center;color:#777">مفيش عمليات في الفترة دي</td></tr>') +
-      '<tr class="sum"><td class="n c-no"></td><td class="c-date"></td><td>الإجمالي</td><td class="n"></td><td class="n c-price"></td><td class="n">' + fmt(sumTotal) + '</td><td class="n">' + fmt(sumPaid) + '</td><td class="n">' + fmt(run) + '</td></tr>' +
+      '<tr class="sum"><td class="n c-no"></td><td class="c-date"></td><td>الإجمالي</td><td class="n">' + fmt(sumQty) + '</td><td class="n c-price"></td><td class="n">' + fmt(sumTotal) + '</td><td class="n">' + fmt(sumPaid) + '</td><td class="n">' + fmt(run) + '</td></tr>' +
     '</tbody></table>' +
-    '<div class="stmt-note">الرصيد تراكمي بعد كل عملية (إجمالي المبيعات ناقص المدفوع). ' + close + '.</div>' +
+    '<div class="stmt-note">الرصيد تراكمي بعد كل عملية (إجمالي ' + (isCust ? 'المبيعات' : 'المشتريات') + ' ناقص المدفوع). ' + close + '.</div>' +
   '</div>';
   var el = document.getElementById('stmtView');
   el.innerHTML = html;
