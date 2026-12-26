@@ -804,6 +804,32 @@ function reportData(state, todayISO){
   };
 }
 
+/* ---------- الوضع المالي: كاش + مخزون + اللي ليك − اللي عليك ---------- */
+function financialPosition(state, todayISO){
+  var inSum = 0, outSum = 0, expSum = 0, drawn = 0;
+  state.sales.forEach(function(sl){ inSum += toNum(sl.paid); });
+  state.purchases.forEach(function(pp){ outSum += toNum(pp.paid); });
+  state.expenses.forEach(function(e){ expSum += toNum(e.amount); });
+  (state.drawings || []).forEach(function(d){ drawn += toNum(d.amount); });
+  var cash = inSum - outSum - expSum - drawn;
+  var stock = 0;
+  stockRows(state).forEach(function(r){ stock += r.value; });
+  var recv = 0, pay = 0;
+  state.customers.forEach(function(c){
+    var ps = partySummary(state, c.id, 'customer', todayISO);
+    if (ps.balance > 0) recv += ps.balance;
+  });
+  state.suppliers.forEach(function(sp){
+    var ps = partySummary(state, sp.id, 'supplier', todayISO);
+    if (ps.balance > 0) pay += ps.balance;
+  });
+  return {
+    collected: round2(inSum), paidOut: round2(outSum), expenses: round2(expSum), drawings: round2(drawn),
+    cash: round2(cash), stock: round2(stock), receivables: round2(recv), payables: round2(pay),
+    net: round2(cash + stock + recv - pay)
+  };
+}
+
 /* ================= CORE END ================= */
 
 /* ================= الحالة والتخزين ================= */
@@ -815,7 +841,7 @@ function normalize(o){
   return {
     items: o.items || [], customers: o.customers || [], suppliers: o.suppliers || [],
     purchases: o.purchases || [], sales: o.sales || [], expenses: o.expenses || [],
-    goals: o.goals || {}, log: o.log || [], settings: o.settings || {}, meta: o.meta || {}, priceLog: o.priceLog || []
+    goals: o.goals || {}, log: o.log || [], settings: o.settings || {}, meta: o.meta || {}, priceLog: o.priceLog || [], drawings: o.drawings || []
   };
 }
 function loadState(){
@@ -957,6 +983,8 @@ function viewHTML(){
     case 'ranking': return viewRanking();
     case 'warnings': return viewWarnings();
     case 'report': return viewReport();
+    case 'position': return viewPosition();
+    case 'drawings': return viewDrawings();
     default: return viewDash();
   }
 }
@@ -1065,7 +1093,7 @@ function viewDash(){
   h += '<div class="stat-grid">' +
     stat('اللي ليه (عند العملاء)', t.receivables, 'مستحق لك', t.receivables > 0 ? 'pos' : '') +
     stat('اللي عليه (للموردين)', t.payables, 'مستحق عليك', t.payables > 0 ? 'neg' : '') +
-    stat('الكاش الصافي', cash.net, 'المحصّل − المدفوع − المصروفات', cash.net >= 0 ? 'pos' : 'neg') +
+    stat('الكاش الصافي', cash.net, 'المحصّل − المدفوع − المصروفات − المسحوبات', cash.net >= 0 ? 'pos' : 'neg') +
     stat('مصروفات الشهر', t.monthExpenses, monthLabel(monthKey(today)), '') +
     statRaw('صافي الشهر', pf(t.net) + ' ج.م', 'هامش − مصروفات', t.net >= 0 ? 'pos' : 'neg') +
     statRaw('إنجاز هدف المبيعات', goal.sales > 0 ? fmt(Math.round(goalPct * 10) / 10) + '%' : '—', goal.sales > 0 ? 'من هدف ' + fmt(goal.sales) + ' ج.م' : 'حدد هدف من المزيد', goalPct >= 100 ? 'pos' : '') +
@@ -1769,7 +1797,9 @@ function viewMore(){
     { tab: 'seasons', title: 'مقارنة الموسم', desc: 'الشهر ده مقابل نفس الشهر السنة اللي فاتت' },
     { tab: 'ranking', title: 'ترتيب العملاء', desc: 'مين أكبر عميل بالربح مش بالحجم بس' },
     { tab: 'warnings', title: 'التنبيهات', desc: 'اللي محتاج انتباهك في أرقامك' },
-    { tab: 'report', title: 'تقرير التقدم', desc: 'الأسبوع والشهر والسنة بنسب مئوية' }
+    { tab: 'report', title: 'تقرير التقدم', desc: 'الأسبوع والشهر والسنة بنسب مئوية' },
+    { tab: 'position', title: 'الوضع المالي', desc: 'الكاش والمخزون واللي ليك واللي عليك' },
+    { tab: 'drawings', title: 'المسحوبات', desc: 'فلوس خدتها لنفسك — مش مصروف' }
   ];
   return '<div class="list">' + rows.map(function(r){
     return '<button class="row" data-action="tab" data-tab="' + r.tab + '">' +
@@ -2138,11 +2168,8 @@ function saveGoalForm(form){
 
 /* ================= تنبيهات ولوحة مساعدة ================= */
 function cashPosition(){
-  var inSum = 0, outSum = 0;
-  state.sales.forEach(function(s){ inSum += toNum(s.paid); });
-  state.purchases.forEach(function(p){ outSum += toNum(p.paid); });
-  state.expenses.forEach(function(e){ outSum += toNum(e.amount); });
-  return { inSum: round2(inSum), outSum: round2(outSum), net: round2(inSum - outSum) };
+  var f = financialPosition(state, todayISO());
+  return { inSum: f.collected, outSum: round2(f.paidOut + f.expenses + f.drawings), net: f.cash };
 }
 function alertsHTML(){
   var today = todayISO();
@@ -2344,6 +2371,8 @@ document.addEventListener('click', function(e){
     case 'lockOff': openLockOff(); break;
     case 'itemPrices': openItemPrices(id); break;
     case 'marketForm': openMarketForm(id); break;
+    case 'newDrawing': openDrawing(null); break;
+    case 'editDrawing': openDrawing(byId(state.drawings || [], id)); break;
     case 'stockItem': openStockItem(id); break;
     case 'customerPrices': openCustomerPrices(id); break;
     case 'newSale': openSale(null); break;
@@ -2421,6 +2450,11 @@ document.addEventListener('click', function(e){
         state.expenses = state.expenses.filter(function(x){ return x.id !== id; }); save(); render(true); toast('اتحذف');
       });
       break;
+    case 'deleteDrawing':
+      confirmAction('هيتم حذف المسحوبات دي نهائياً.', function(){
+        state.drawings = (state.drawings || []).filter(function(x){ return x.id !== id; }); save(); render(true); toast('اتحذفت');
+      });
+      break;
     case 'deleteLog':
       confirmAction('هيتم حذف المدخل نهائياً.', function(){
         state.log = (state.log || []).filter(function(x){ return x.id !== id; }); save(); render(true); toast('اتحذف');
@@ -2478,6 +2512,7 @@ document.addEventListener('submit', function(e){
   else if (form.id === 'formLockOff') saveLockOffForm(form);
   else if (form.id === 'formStatement') saveStatementForm(form);
   else if (form.id === 'formMarket') saveMarketForm(form);
+  else if (form.id === 'formDrawing') saveDrawingForm(form);
 });
 function openMenu(){
   openSheet('خيارات', '' +
@@ -2614,6 +2649,76 @@ document.getElementById('lockPin').addEventListener('input', function(){
   var lk = lockGet();
   if (lk && this.value.length === lk.pin.length) submitLockPin();
 });
+
+/* ================= الوضع المالي ================= */
+function viewPosition(){
+  var f = financialPosition(state, todayISO());
+  var pos = f.net >= 0;
+  return subHead('الوضع المالي') +
+    '<div class="card"><h3>فلوسك فين دلوقتي</h3>' +
+      '<div class="kv"><span class="k">كاش معاك</span><span class="v">' + fmt(f.cash) + ' ج.م</span></div>' +
+      '<div class="kv"><span class="k">قيمة المخزون (بالتكلفة الحقيقية)</span><span class="v">' + fmt(f.stock) + ' ج.م</span></div>' +
+      '<div class="kv"><span class="k">اللي ليك عند العملاء</span><span class="v">' + fmt(f.receivables) + ' ج.م</span></div>' +
+      '<div class="kv"><span class="k">اللي عليك للموردين</span><span class="v">' + (f.payables > 0 ? '− ' + fmt(f.payables) : '0') + ' ج.م</span></div>' +
+      '<div class="sep"></div>' +
+      '<div class="kv"><span class="k"><b>صافي اللي معاك</b></span><span class="v ' + (pos ? 'pos' : 'neg') + '"><b>' + fmt(f.net) + '</b> ج.م</span></div>' +
+      '<p class="tiny muted" style="margin-top:8px">الكاش + المخزون + اللي ليك − اللي عليك.</p>' +
+    '</div>' +
+    '<div class="card"><h3>المسحوبات (شخصي)</h3>' +
+      '<div class="kv"><span class="k">إجمالي اللي خدته لنفسك</span><span class="v">' + fmt(f.drawings) + ' ج.م</span></div>' +
+      '<p class="small muted" style="margin:8px 0 10px">المسحوبات ناقصة من الكاش، بس مش مصروف على الشغل، فمش بتقلل ربحك. لو سجلتها مصروف كان الربح طلع أقل من الحقيقة.</p>' +
+      '<button class="btn btn-ghost" data-action="tab" data-tab="drawings">كل المسحوبات</button>' +
+    '</div>' +
+    '<div class="card"><h3>من فين للفين</h3>' +
+      '<div class="kv"><span class="k">اتحصّل من العملاء</span><span class="v">' + fmt(f.collected) + ' ج.م</span></div>' +
+      '<div class="kv"><span class="k">اتدفع للموردين</span><span class="v">− ' + fmt(f.paidOut) + ' ج.م</span></div>' +
+      '<div class="kv"><span class="k">مصروفات الشغل</span><span class="v">− ' + fmt(f.expenses) + ' ج.م</span></div>' +
+      '<div class="kv"><span class="k">مسحوبات شخصية</span><span class="v">− ' + fmt(f.drawings) + ' ج.م</span></div>' +
+    '</div>';
+}
+
+/* ================= المسحوبات ================= */
+function viewDrawings(){
+  var rows = (state.drawings || []).slice().sort(function(a, b){ return String(a.date) < String(b.date) ? 1 : String(a.date) > String(b.date) ? -1 : 0; });
+  var total = 0;
+  rows.forEach(function(d){ total += toNum(d.amount); });
+  var h = subHead('المسحوبات') +
+    '<div class="card"><h3>فلوس خدتها لنفسك</h3>' +
+      '<div class="kv"><span class="k">الإجمالي</span><span class="v">' + fmt(total) + ' ج.م</span></div>' +
+      '<p class="tiny muted" style="margin:8px 0 10px">المسحوبات بتقلل الكاش اللي معاك، لكنها مش مصروف على الشغل — يعني مش بتقلل ربحك. سجّل الإيجار والكهرباء والعمالة في «المصروفات»، واللي بتاخده لنفسك هنا.</p>' +
+      '<button class="btn btn-primary" data-action="newDrawing">+ مسحوبات جديدة</button>' +
+    '</div>';
+  if (rows.length){
+    h += '<div class="list">' + rows.map(function(d){
+      return '<button class="row" data-action="editDrawing" data-id="' + d.id + '">' +
+        '<span class="l1"><span class="title">' + dmy(d.date) + '</span><span class="amt">' + fmt(d.amount) + '</span></span>' +
+        '<span class="l2">' + esc(d.note || 'مسحوبات شخصية') + '</span></button>';
+    }).join('') + '</div>';
+  }
+  return h;
+}
+function openDrawing(d){
+  var v = d || { date: todayISO(), amount: '', note: '' };
+  openSheet(d ? 'تعديل مسحوبات' : 'مسحوبات جديدة',
+    '<form id="formDrawing" data-id="' + (d ? d.id : '') + '">' +
+      '<p class="small muted" style="margin-bottom:12px">فلوس خدتها من الشغل لنفسك. بتقلل الكاش، ومش بتتحسب مصروف ولا بتقلل الربح.</p>' +
+      '<div class="field"><label>التاريخ</label><input type="date" name="date" value="' + (v.date || todayISO()) + '"></div>' +
+      '<div class="field"><label>المبلغ (ج.م)</label><input type="number" name="amount" inputmode="decimal" step="any" min="0" value="' + (d ? d.amount : '') + '" placeholder="0"></div>' +
+      '<div class="field"><label>ملاحظة (اختياري)</label><input type="text" name="note" value="' + esc(d ? (d.note || '') : '') + '" placeholder="مصاريف البيت"></div>' +
+      '<button class="btn btn-primary" type="submit">' + (d ? 'حفظ التعديل' : 'حفظ المسحوبات') + '</button>' +
+      (d ? '<button class="btn btn-danger" type="button" data-action="deleteDrawing" data-id="' + d.id + '">حذف</button>' : '') +
+    '</form>');
+}
+function saveDrawingForm(form){
+  var amount = toNum(fv(form, 'amount'));
+  if (amount <= 0){ toast('اكتب المبلغ'); return; }
+  var editId = form.dataset.id;
+  var rec = { id: editId || uid('drw'), date: fv(form, 'date') || todayISO(), amount: amount, note: (fv(form, 'note') || '').trim() };
+  state.drawings = state.drawings || [];
+  if (editId){ var i = state.drawings.findIndex(function(x){ return x.id === editId; }); if (i >= 0) state.drawings[i] = rec; }
+  else state.drawings.push(rec);
+  save(); closeSheet(); render(true); toast('اتحفظت المسحوبات');
+}
 
 /* ================= تقرير التقدم ================= */
 function barHTML(pct, cls){
