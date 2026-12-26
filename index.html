@@ -281,7 +281,7 @@ select{appearance:none;background-image:url("data:image/svg+xml;utf8,<svg xmlns=
 .inv-logo{width:168px;max-width:62%;height:auto;display:block;margin:0 0 6px}
 .stmt-paper{position:relative}
 .inv-content{position:relative;z-index:1}
-.inv-wm{position:absolute;top:50%;left:50%;width:96%;max-width:none;height:auto;transform:translate(-50%,-50%);opacity:.05;pointer-events:none;z-index:0;user-select:none}
+.inv-wm{position:absolute;top:50%;left:50%;width:70%;max-width:none;height:auto;transform:translate(-50%,-50%);opacity:var(--wm-op,.18);pointer-events:none;z-index:0;user-select:none}
 .inv-fb{font-size:11px;color:var(--muted);margin:0 0 8px;direction:ltr;text-align:right;unicode-bidi:isolate}
 .stmt-head h2{font-family:'ArefRuqaa','Segoe UI',Tahoma,sans-serif;font-weight:700;letter-spacing:0}
 .stmt-hint{font-size:11.5px;color:var(--muted);line-height:1.6;margin:0 0 12px}
@@ -298,7 +298,7 @@ select{appearance:none;background-image:url("data:image/svg+xml;utf8,<svg xmlns=
   .app,.topbar,.tabbar,.lock,.backdrop,.sheet,.toast,.warn,.stmt-actions,.stmt-hint{display:none !important}
   #stmtView{position:static !important;inset:auto !important;overflow:visible !important;background:#fff !important}
   .stmt-paper{max-width:none;margin:0;padding:0;min-height:0}
-  .inv-wm{position:fixed !important;top:0 !important;left:0 !important;width:100% !important;height:100% !important;object-fit:contain !important;transform:none !important;opacity:.05 !important;z-index:0 !important}
+  .inv-wm{position:fixed !important;top:15% !important;left:15% !important;width:70% !important;height:70% !important;object-fit:contain !important;transform:none !important;z-index:0 !important}
   .stmt table{font-size:11px}
   .stmt th,.stmt td{padding:5px 4px}
 }
@@ -433,6 +433,33 @@ function avgCostAt(state, itemId, date){
 
 /* هامش صفقة بيع = (سعر البيع - متوسط التكلفة وقت البيع) × الكمية */
 /* صفقة بيع: بند صنف أو بند حر (زي الشحن). الخصم بيتسجل لوحده على الصفقة ومش بيلمس سعر الوحدة. */
+var WM_DEFAULT = 'watermark-stamp.png';
+function wmSrc(){ return (state.settings && state.settings.watermarkImg) || WM_DEFAULT; }
+function handleWmFile(el){
+  var f = el.files && el.files[0];
+  if (!f) return;
+  var rd = new FileReader();
+  rd.onload = function(){
+    var img = new Image();
+    img.onload = function(){
+      var max = 700;
+      var k = Math.min(1, max / Math.max(img.width, img.height));
+      var cv = document.createElement('canvas');
+      cv.width = Math.max(1, Math.round(img.width * k));
+      cv.height = Math.max(1, Math.round(img.height * k));
+      cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+      var data = cv.toDataURL('image/png');
+      if (data.length > 1400000){ toast('الصورة كبيرة — جرّب صورة أصغر'); return; }
+      state.settings = state.settings || {};
+      state.settings.watermarkImg = data;
+      state.settings.watermark = 'on';
+      save(); render(true); toast('اتحفظت صورة العلامة المائية');
+    };
+    img.onerror = function(){ toast('مش قادر أقرا الصورة دي'); };
+    img.src = rd.result;
+  };
+  rd.readAsDataURL(f);
+}
 function saleIsFree(s){ return !s.itemId; }
 function saleGross(s){ return round2(toNum(s.qty) * toNum(s.price)); }
 function saleDisc(s){ return round2(toNum(s.disc)); }
@@ -1942,9 +1969,14 @@ function viewMore(){
       '<input type="text" id="invoiceFbInput" value="' + esc(((state.settings && state.settings.invoiceFb) === undefined || (state.settings && state.settings.invoiceFb) === null) ? 'أحمد طه عثمان' : ((state.settings && state.settings.invoiceFb) || '')) + '" placeholder="اسم أو رابط — سيبه فاضي لو مش عايزه"></div>' +
     '<div class="field"><label>علامة مائية خلف الفاتورة</label>' +
       '<select id="watermarkInput">' +
-        '<option value="on"' + ((state.settings && state.settings.watermark) !== 'off' ? ' selected' : '') + '>مفعّلة (خفيفة)</option>' +
+        '<option value="on"' + ((state.settings && state.settings.watermark) !== 'off' ? ' selected' : '') + '>مفعّلة</option>' +
         '<option value="off"' + ((state.settings && state.settings.watermark) === 'off' ? ' selected' : '') + '>بدون</option>' +
       '</select></div>' +
+    '<div class="field"><label>صورة العلامة المائية (لوجو أو ختم)</label>' +
+      '<input type="file" id="wmFile" accept="image/*" style="padding:9px">' +
+      '<p class="tiny muted" style="margin:6px 0 0">ارفع صورة الختم أو اللوجو اللي تحبه. لو مفيش صورة، بيستخدم لوجو الشركة.</p>' +
+      ((state.settings && state.settings.watermarkImg) ? '<button class="btn btn-ghost" type="button" data-action="wmReset" style="margin-top:8px">امسح الصورة وارجع للوجو</button>' : '') +
+    '</div>' +
     '<div class="field" style="margin-bottom:0"><label>شعار الفاتورة</label>' +
       '<select id="invoiceLogoInput">' +
         '<option value="green"' + (((state.settings && state.settings.invoiceLogo) || 'green') === 'green' ? ' selected' : '') + '>الشعار الأخضر (للورق الأبيض)</option>' +
@@ -2535,6 +2567,10 @@ document.addEventListener('click', function(e){
     case 'editDrawing': openDrawing(byId(state.drawings || [], id)); break;
     case 'stockItem': openStockItem(id); break;
     case 'customerPrices': openCustomerPrices(id); break;
+    case 'wmReset':
+      if (state.settings) delete state.settings.watermarkImg;
+      save(); render(true); toast('رجعت للوجو');
+      break;
     case 'newSale': openSale(null); break;
     case 'editSale': openSale(byId(state.sales, id)); break;
     case 'newPurchase': openPurchase(null); break;
@@ -2668,6 +2704,7 @@ document.addEventListener('input', function(e){
 document.addEventListener('change', function(e){
   var el = e.target;
   if (el.id === 'importFile'){ handleImportFile(el); return; }
+  if (el.id === 'wmFile'){ handleWmFile(el); return; }
   if (el.id === 'goalMonth'){ ui.goalMonth = el.value; render(true); return; }
   var form = el.closest('form');
   if (!form) return;
@@ -3061,7 +3098,7 @@ function showQuote(id){
   var disc = quoteDiscountValue(q, round2(sub));
   var total = round2(sub - disc);
   var wmOn = !(state.settings && state.settings.watermark === 'off');
-  var wm = wmOn ? '<img class="inv-wm" src="' + LOGO_GREEN + '" alt="">' : '';
+  var wm = wmOn ? '<img class="inv-wm" src="' + wmSrc() + '" alt="">' : '';
   var who = q.customerId ? customerName(q.customerId) : (q.name || 'عميل');
   var valid = q.date ? isoPlus(q.date, q.validDays || 15) : '';
   var html = '<div class="stmt-paper">' + wm + '<div class="inv-content">' +
@@ -3179,7 +3216,7 @@ function showInvoice(saleId){
   var idx = order.findIndex(function(x){ return x.id === s.id; });
   var no = String((idx >= 0 ? idx : 0) + 1).padStart(3, '0');
   var wmOn = !(state.settings && state.settings.watermark === 'off');
-  var wm = wmOn ? '<img class="inv-wm" src="' + LOGO_GREEN + '" alt="">' : '';
+  var wm = wmOn ? '<img class="inv-wm" src="' + wmSrc() + '" alt="">' : '';
   var html = '<div class="stmt-paper">' + wm + '<div class="inv-content">' +
     '<div class="stmt-actions">' +
       '<button class="btn btn-primary" data-action="printStatement">حفظ PDF</button>' +
