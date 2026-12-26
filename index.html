@@ -830,6 +830,54 @@ function financialPosition(state, todayISO){
   };
 }
 
+/* ---------- مواعيد الدفع للموردين ---------- */
+function supplierDues(state, todayISO){
+  var out = [];
+  state.purchases.forEach(function(pp){
+    var total = purGoods(pp), paid = toNum(pp.paid), rest = total - paid;
+    if (rest <= 0.5) return;
+    var due = pp.dueDate ? String(pp.dueDate).slice(0, 10) : '';
+    out.push({
+      id: pp.id, date: String(pp.date).slice(0, 10), dueDate: due,
+      supplierId: pp.supplierId, itemId: pp.itemId,
+      total: round2(total), paid: round2(paid), rest: round2(rest),
+      daysLeft: due ? dayDiff(todayISO, due) : null
+    });
+  });
+  out.sort(function(a, b){
+    if (!a.dueDate && !b.dueDate) return a.date < b.date ? 1 : -1;
+    if (!a.dueDate) return 1;
+    if (!b.dueDate) return -1;
+    return a.dueDate < b.dueDate ? -1 : a.dueDate > b.dueDate ? 1 : 0;
+  });
+  return out;
+}
+
+/* ---------- لو السوق نزل نسبة: الخسارة الدفترية على المخزون ---------- */
+function priceDropImpact(state, dropPct){
+  var drop = toNum(dropPct) / 100;
+  var totalCost = 0, totalNow = 0, totalAfter = 0, items = 0, belowCost = 0, marketKnown = 0;
+  stockRows(state).forEach(function(r){
+    if (r.left <= 0.005) return;
+    var it = null;
+    for (var i = 0; i < state.items.length; i++){ if (state.items[i].id === r.id){ it = state.items[i]; break; } }
+    var mp = toNum(it && it.marketPrice);
+    if (mp > 0) marketKnown++;
+    var base = mp > 0 ? mp : r.avg;
+    var after = base * (1 - drop);
+    totalCost += r.value;
+    totalNow += r.left * base;
+    totalAfter += r.left * after;
+    items++;
+    if (after < r.avg) belowCost += r.left * (r.avg - after);
+  });
+  return {
+    items: items, marketKnown: marketKnown,
+    totalCost: round2(totalCost), totalNow: round2(totalNow), totalAfter: round2(totalAfter),
+    loss: round2(totalNow - totalAfter), belowCost: round2(belowCost)
+  };
+}
+
 /* ================= CORE END ================= */
 
 /* ================= الحالة والتخزين ================= */
@@ -841,7 +889,7 @@ function normalize(o){
   return {
     items: o.items || [], customers: o.customers || [], suppliers: o.suppliers || [],
     purchases: o.purchases || [], sales: o.sales || [], expenses: o.expenses || [],
-    goals: o.goals || {}, log: o.log || [], settings: o.settings || {}, meta: o.meta || {}, priceLog: o.priceLog || [], drawings: o.drawings || []
+    goals: o.goals || {}, log: o.log || [], settings: o.settings || {}, meta: o.meta || {}, priceLog: o.priceLog || [], drawings: o.drawings || [], notes: o.notes || []
   };
 }
 function loadState(){
@@ -960,6 +1008,7 @@ function renderWarn(){
 function render(keepScroll){
   document.getElementById('main').innerHTML = viewHTML();
   if (ui.tab === 'calc') updateCalcBuy();
+  if (ui.tab === 'whatif') updateDrop();
   renderTabs();
   renderWarn();
   if (!keepScroll) window.scrollTo(0, 0);
@@ -984,6 +1033,8 @@ function viewHTML(){
     case 'warnings': return viewWarnings();
     case 'report': return viewReport();
     case 'position': return viewPosition();
+    case 'dues': return viewDues();
+    case 'whatif': return viewWhatIf();
     case 'drawings': return viewDrawings();
     default: return viewDash();
   }
@@ -1523,6 +1574,7 @@ function openSale(sale){
     '<div class="btn-row" style="margin-top:-4px"><button type="button" class="btn btn-ghost" data-action="fillPaid" data-val="full">دفع الكل</button><button type="button" class="btn btn-ghost" data-action="fillPaid" data-val="none">مدفعش حاجة</button></div>' +
     '<div class="field"><label>ملاحظة (اختياري)</label><input type="text" name="note" value="' + esc(sale ? (sale.note || '') : '') + '"></div>' +
     '<button class="btn btn-primary" type="submit">' + (sale ? 'حفظ التعديل' : 'حفظ البيع') + '</button>' +
+    (sale ? '<button class="btn btn-ghost" type="button" data-action="invoice" data-id="' + sale.id + '">فاتورة للعميل</button>' : '') +
     (sale ? '<button class="btn btn-danger" type="button" data-action="deleteSale" data-id="' + sale.id + '">حذف الصفقة</button>' : '') +
   '</form>';
   openSheet(sale ? 'تعديل بيعة' : 'بيعة جديدة', html);
@@ -1601,6 +1653,7 @@ function openPurchase(p){
     '<div class="preview" id="purchasePreview"></div>' +
     '<div class="field"><label>المدفوع (ج.م)</label><input type="number" name="paid" inputmode="decimal" step="any" min="0" value="' + (p ? p.paid : '') + '" placeholder="0"></div>' +
     '<div class="btn-row" style="margin-top:-4px"><button type="button" class="btn btn-ghost" data-action="fillPaid" data-val="full">دفع الكل</button><button type="button" class="btn btn-ghost" data-action="fillPaid" data-val="none">مدفعش حاجة</button></div>' +
+    '<div class="field"><label>تاريخ استحقاق الدفعة (اختياري)</label><input type="date" name="dueDate" value="' + esc(p ? (p.dueDate || '') : '') + '"></div>' +
     '<div class="field"><label>ملاحظة (اختياري)</label><input type="text" name="note" value="' + esc(p ? (p.note || '') : '') + '"></div>' +
     '<button class="btn btn-primary" type="submit">' + (p ? 'حفظ التعديل' : 'حفظ الشراء') + '</button>' +
     (p ? '<button class="btn btn-danger" type="button" data-action="deletePurchase" data-id="' + p.id + '">حذف العملية</button>' : '') +
@@ -1645,7 +1698,7 @@ function savePurchaseForm(form){
   if (qty <= 0){ toast('الكمية لازم تكون أكبر من صفر'); return; }
   if (price <= 0){ toast('اكتب سعر الشراء'); return; }
   var editId = form.dataset.id;
-  var rec = { id: editId || uid('pur'), date: date, itemId: itemId, supplierId: supplierId, qty: qty, price: price, paid: toNum(fv(form, 'paid')), note: (fv(form, 'note') || '').trim(), extra: toNum(fv(form, 'extra')), extraNote: (fv(form, 'extraNote') || '').trim(), wasteMode: (fv(form, 'wasteMode') === 'qty' ? 'qty' : 'pct'), wasteVal: toNum(fv(form, 'wasteVal')) };
+  var rec = { id: editId || uid('pur'), date: date, itemId: itemId, supplierId: supplierId, qty: qty, price: price, paid: toNum(fv(form, 'paid')), note: (fv(form, 'note') || '').trim(), extra: toNum(fv(form, 'extra')), extraNote: (fv(form, 'extraNote') || '').trim(), dueDate: fv(form, 'dueDate') || '', wasteMode: (fv(form, 'wasteMode') === 'qty' ? 'qty' : 'pct'), wasteVal: toNum(fv(form, 'wasteVal')) };
   if (editId){ var i = state.purchases.findIndex(function(p){ return p.id === editId; }); if (i >= 0) state.purchases[i] = rec; }
   else state.purchases.push(rec);
   save(); closeSheet(); render(true); toast('تم حفظ الشراء');
@@ -1748,6 +1801,7 @@ function openPartyDetail(kind, id){
         '<span class="l2">' + dmy(r.date) + ' • ' + fmt(r.qty) + ' × ' + fmt(r.price) + '</span>' +
         '<span class="l3"><span class="badges" style="margin:0">' + (rest <= 0.5 ? '<span class="badge pos">مسدد</span>' : '<span class="badge neg">متبقي ' + fmt(rest) + '</span>') + '</span></span></button>';
     }).join('') : '<p class="small muted">مفيش عمليات.</p>') + '</div>' +
+    partyNotesHTML(kind, id) +
     '<div class="sep"></div>' +
     '<button class="btn btn-ghost" data-action="editParty" data-kind="' + kind + '" data-id="' + id + '">تعديل بيانات ال' + (isCust ? 'عميل' : 'مورد') + '</button>' +
     '<button class="btn btn-ghost" data-action="statement" data-kind="' + kind + '" data-id="' + id + '">كشف حساب (مدة معينة)</button>' +
@@ -1799,7 +1853,9 @@ function viewMore(){
     { tab: 'warnings', title: 'التنبيهات', desc: 'اللي محتاج انتباهك في أرقامك' },
     { tab: 'report', title: 'تقرير التقدم', desc: 'الأسبوع والشهر والسنة بنسب مئوية' },
     { tab: 'position', title: 'الوضع المالي', desc: 'الكاش والمخزون واللي ليك واللي عليك' },
-    { tab: 'drawings', title: 'المسحوبات', desc: 'فلوس خدتها لنفسك — مش مصروف' }
+    { tab: 'drawings', title: 'المسحوبات', desc: 'فلوس خدتها لنفسك — مش مصروف' },
+    { tab: 'dues', title: 'مواعيد الدفع', desc: 'اللي عليك للموردين وتواريخه' },
+    { tab: 'whatif', title: 'لو السوق نزل', desc: 'خسارتك على المخزون قبل ما تحصل' }
   ];
   return '<div class="list">' + rows.map(function(r){
     return '<button class="row" data-action="tab" data-tab="' + r.tab + '">' +
@@ -1810,6 +1866,10 @@ function viewMore(){
     '<p class="tiny muted" style="margin-bottom:10px">البيانات محفوظة على التليفون نفسه. نزّل نسخة كل فترة، أو ابعت الملف لنفسك على واتساب.</p>' +
     '<button class="btn btn-primary" data-action="exportFile">تنزيل نسخة (ملف)</button>' +
     '<button class="btn btn-ghost" data-action="importSheet">استيراد نسخة</button>' +
+  '</div>' +
+  '<div class="card"><h3>اسم الشركة في الفاتورة</h3>' +
+    '<div class="field" style="margin-bottom:0"><label>الاسم اللي يطبع في أول الفاتورة</label>' +
+      '<input type="text" id="companyNameInput" value="' + esc((state.settings && state.settings.companyName) || '') + '" placeholder="اسم شركتك أو محلك"></div>' +
   '</div>' + lockCardHTML();
 }
 
@@ -2372,6 +2432,11 @@ document.addEventListener('click', function(e){
     case 'itemPrices': openItemPrices(id); break;
     case 'marketForm': openMarketForm(id); break;
     case 'newDrawing': openDrawing(null); break;
+    case 'invoice': showInvoice(id); break;
+    case 'newNote': openNoteForm(kind, id); break;
+    case 'deleteNote':
+      state.notes = (state.notes || []).filter(function(x){ return x.id !== id; }); save(); render(true); toast('اتحذفت');
+      break;
     case 'editDrawing': openDrawing(byId(state.drawings || [], id)); break;
     case 'stockItem': openStockItem(id); break;
     case 'customerPrices': openCustomerPrices(id); break;
@@ -2480,7 +2545,9 @@ document.addEventListener('input', function(e){
   }
   if (e.target.id === 'calcCost' || e.target.id === 'calcMargin'){ updateCalc(); return; }
   if (e.target.closest && e.target.closest('#formCalcBuy')){ updateCalcBuy(); return; }
+  if (e.target.id === 'dropPct'){ updateDrop(); return; }
   if (e.target.id === 'calcBatchSel'){ applyCalcBatch(e.target.value); return; }
+  if (e.target.id === 'companyNameInput'){ state.settings = state.settings || {}; state.settings.companyName = e.target.value.trim(); save(); toast('اتحفظ اسم الشركة'); return; }
   var form = e.target.closest('form');
   if (!form) return;
   if (form.id === 'formSale') updateSalePreview(form);
@@ -2514,6 +2581,7 @@ document.addEventListener('submit', function(e){
   else if (form.id === 'formStatement') saveStatementForm(form);
   else if (form.id === 'formMarket') saveMarketForm(form);
   else if (form.id === 'formDrawing') saveDrawingForm(form);
+  else if (form.id === 'formNote') saveNoteForm(form);
 });
 function openMenu(){
   openSheet('خيارات', '' +
@@ -2650,6 +2718,130 @@ document.getElementById('lockPin').addEventListener('input', function(){
   var lk = lockGet();
   if (lk && this.value.length === lk.pin.length) submitLockPin();
 });
+
+/* ================= مواعيد الدفع ================= */
+function viewDues(){
+  var rows = supplierDues(state, todayISO());
+  if (!rows.length) return subHead('مواعيد الدفع') + emptyBox('purchases', 'مفيش مبالغ مستحقة للموردين. كل شحنة مسددة.');
+  var overdue = 0, overdueCount = 0, soon = 0, soonCount = 0, later = 0, noDate = 0;
+  rows.forEach(function(d){
+    if (d.daysLeft === null){ noDate += d.rest; return; }
+    if (d.daysLeft < 0){ overdue += d.rest; overdueCount++; }
+    else if (d.daysLeft <= 7){ soon += d.rest; soonCount++; }
+    else later += d.rest;
+  });
+  var h = subHead('مواعيد الدفع') +
+    '<div class="strip">' +
+      '<div class="cell"><span class="k">متأخر</span><span class="v money">' + fmt(overdue) + '</span><span class="d">' + overdueCount + ' دفعة</span></div>' +
+      '<div class="cell"><span class="k">خلال ٧ أيام</span><span class="v money">' + fmt(soon) + '</span><span class="d">' + soonCount + ' دفعة</span></div>' +
+      '<div class="cell"><span class="k">بعد كده</span><span class="v money">' + fmt(later) + '</span><span class="d">' + (noDate > 0 ? 'و' + fmt(noDate) + ' من غير تاريخ' : 'مظبوط') + '</span></div>' +
+    '</div>' +
+    '<p class="tiny muted" style="margin:0 2px 10px">كل شحنة لسه عليها باقي للمورد، وتاريخ استحقاقها. حدد التاريخ من شاشة الشراء.</p>' +
+    '<div class="list">' + rows.map(function(d){
+      var cls = '', lbl = '';
+      if (d.daysLeft === null){ lbl = 'من غير تاريخ'; }
+      else if (d.daysLeft < 0){ cls = 'neg'; lbl = 'متأخر ' + Math.abs(d.daysLeft) + ' يوم'; }
+      else if (d.daysLeft === 0){ cls = 'warn'; lbl = 'مستحق النهاردة'; }
+      else if (d.daysLeft <= 7){ cls = 'warn'; lbl = 'باقي ' + d.daysLeft + ' يوم'; }
+      else { lbl = 'باقي ' + d.daysLeft + ' يوم'; }
+      return '<button class="row" data-action="editPurchase" data-id="' + d.id + '">' +
+        '<span class="l1"><span class="title">' + esc(supplierName(d.supplierId)) + '</span><span class="amt">' + fmt(d.rest) + '</span></span>' +
+        '<span class="l2">' + esc(itemName(d.itemId)) + ' • ' + dmy(d.date) + (d.dueDate ? ' • الاستحقاق ' + dmy(d.dueDate) : '') + '</span>' +
+        '<span class="l3"><span class="badges" style="margin:0"><span class="badge ' + cls + '">' + lbl + '</span>' +
+          '<span class="badge">دفعت ' + fmt(d.paid) + ' من ' + fmt(d.total) + '</span></span></span></button>';
+    }).join('') + '</div>';
+  return h;
+}
+
+/* ================= لو السوق نزل ================= */
+function viewWhatIf(){
+  return subHead('لو السوق نزل') +
+    '<div class="card"><h3>خسارتك على المخزون لو السعر نزل</h3>' +
+      '<div class="field"><label>نسبة النزول %</label><input type="number" id="dropPct" inputmode="decimal" step="any" min="0" value="10"></div>' +
+      '<div class="preview" id="dropOut"></div>' +
+      '<p class="tiny muted" style="margin-top:10px">الحساب على المخزون اللي عندك دلوقتي. السعر الحالي هو سعر السوق اللي سجلته، ولو مش مسجل بنستخدم تكلفتك. دي خسارة دفترية — مش بتتحسب في الربح لحد ما تبيع فعلاً.</p>' +
+    '</div>';
+}
+function updateDrop(){
+  var inp = document.getElementById('dropPct'), out = document.getElementById('dropOut');
+  if (!inp || !out) return;
+  var r = priceDropImpact(state, inp.value);
+  if (!r.items){ out.innerHTML = '<span class="muted">مفيش مخزون عندك دلوقتي.</span>'; return; }
+  out.innerHTML =
+    '<span>قيمة المخزون دلوقتي: <b>' + fmt(r.totalNow) + '</b> ج.م</span>' +
+    '<span>بعد نزول ' + fmt(toNum(inp.value)) + '%: <b>' + fmt(r.totalAfter) + '</b> ج.م</span>' +
+    '<span>الخسارة: <b style="color:#b3261e">' + pf(r.loss) + '</b> ج.م</span>' +
+    (r.belowCost > 0 ? '<span>منها تحت التكلفة: <b>' + fmt(r.belowCost) + '</b> ج.م لو بعت بالسعر ده</span>' : '<span>لسه فوق تكلفتك حتى بعد النزول ده</span>') +
+    '<span class="tiny muted">' + (r.marketKnown < r.items ? 'فيه ' + (r.items - r.marketKnown) + ' صنف مش مسجل له سعر سوق، فاتحسب بتكلفته.' : 'كل الأصناف لها سعر سوق مسجل.') + '</span>';
+}
+
+/* ================= ملاحظات العميل/المورد ================= */
+function partyNotes(kind, partyId){
+  return (state.notes || []).filter(function(n){ return n.kind === kind && n.partyId === partyId; })
+    .slice().sort(function(a, b){ return String(a.date) < String(b.date) ? 1 : -1; });
+}
+function partyNotesHTML(kind, id){
+  var rows = partyNotes(kind, id);
+  return '<h3 style="font-size:13px;margin:16px 0 8px">ملاحظات واتفاقات (' + rows.length + ')</h3>' +
+    (rows.length ? '<div class="list">' + rows.map(function(n){
+      return '<div class="row" style="cursor:default">' +
+        '<span class="l1"><span class="title">' + dmy(n.date) + '</span><span class="chev">' +
+          '<button class="btn btn-ghost" style="width:auto;padding:2px 8px;min-height:0" data-action="deleteNote" data-id="' + n.id + '">حذف</button></span></span>' +
+        '<span class="l2">' + esc(n.text) + '</span></div>';
+    }).join('') + '</div>' : '<p class="small muted">مفيش ملاحظات. سجّل أي اتفاق بالكلام هنا عشان ميتوهش.</p>') +
+    '<button class="btn btn-ghost" data-action="newNote" data-kind="' + kind + '" data-id="' + id + '">+ ملاحظة أو اتفاق</button>';
+}
+function openNoteForm(kind, partyId){
+  openSheet('ملاحظة',
+    '<form id="formNote" data-kind="' + kind + '" data-id="' + partyId + '">' +
+      '<div class="field"><label>التاريخ</label><input type="date" name="date" value="' + todayISO() + '"></div>' +
+      '<div class="field"><label>الملاحظة أو الاتفاق</label><input type="text" name="text" placeholder="اتفقنا على 7.20 للشيكارة والدفع بعد أسبوع"></div>' +
+      '<button class="btn btn-primary" type="submit">حفظ</button>' +
+    '</form>');
+}
+function saveNoteForm(form){
+  var text = (fv(form, 'text') || '').trim();
+  if (!text){ toast('اكتب الملاحظة'); return; }
+  state.notes = state.notes || [];
+  state.notes.push({ id: uid('nt'), kind: form.dataset.kind, partyId: form.dataset.id, date: fv(form, 'date') || todayISO(), text: text });
+  save(); closeSheet(); render(true); toast('اتحفظت الملاحظة');
+}
+
+/* ================= فاتورة عميل ================= */
+function showInvoice(saleId){
+  var s = byId(state.sales, saleId);
+  if (!s) return;
+  var c = byId(state.customers, s.customerId);
+  var total = toNum(s.qty) * toNum(s.price), paid = toNum(s.paid), rest = total - paid;
+  var company = (state.settings && state.settings.companyName) || 'دفتر الشكاير';
+  var order = state.sales.slice().sort(function(a, b){ return String(a.date) < String(b.date) ? -1 : String(a.date) > String(b.date) ? 1 : 0; });
+  var idx = order.findIndex(function(x){ return x.id === s.id; });
+  var no = String((idx >= 0 ? idx : 0) + 1).padStart(3, '0');
+  var html = '<div class="stmt-paper">' +
+    '<div class="stmt-actions">' +
+      '<button class="btn btn-primary" data-action="printStatement">حفظ PDF</button>' +
+      '<button class="btn btn-ghost" data-action="closeStatement">رجوع</button>' +
+    '</div>' +
+    '<p class="stmt-hint">زرار «حفظ PDF» بيفتح نافذة الطباعة، اختار منها «حفظ كملف PDF».</p>' +
+    '<div class="stmt-head">' +
+      '<div><h2>' + esc(company) + '</h2><div class="sub">فاتورة رقم ' + no + '</div></div>' +
+      '<div class="stmt-side">التاريخ: ' + dmy(s.date) + '</div>' +
+    '</div>' +
+    '<div class="stmt-meta">العميل: ' + esc(c ? c.name : 'عميل محذوف') + (c && c.phone ? ' • ' + esc(c.phone) : '') + '</div>' +
+    '<table><thead><tr><th>البيان</th><th class="n">الكمية</th><th class="n">السعر</th><th class="n">الإجمالي</th></tr></thead><tbody>' +
+      '<tr><td>' + esc(itemName(s.itemId)) + (s.note ? '<div class="tiny muted">' + esc(s.note) + '</div>' : '') + '</td>' +
+        '<td class="n">' + fmt(s.qty) + '</td><td class="n">' + fmt(s.price) + '</td><td class="n">' + fmt(total) + '</td></tr>' +
+      '<tr class="sum"><td>الإجمالي</td><td class="n">' + fmt(s.qty) + '</td><td class="n"></td><td class="n">' + fmt(total) + '</td></tr>' +
+      '<tr><td>المدفوع</td><td class="n"></td><td class="n"></td><td class="n">' + fmt(paid) + '</td></tr>' +
+      '<tr class="sum"><td>الباقي</td><td class="n"></td><td class="n"></td><td class="n">' + fmt(rest) + '</td></tr>' +
+    '</tbody></table>' +
+    '<div class="stmt-note">شكراً لتعاملكم. ' + (rest > 0.5 ? 'الباقي ' + fmt(rest) + ' ج.م.' : 'الحساب مسدد بالكامل.') + '</div>' +
+  '</div>';
+  var el = document.getElementById('stmtView');
+  el.innerHTML = html;
+  el.classList.remove('hidden');
+  el.scrollTop = 0;
+}
 
 /* ================= الوضع المالي ================= */
 function viewPosition(){
