@@ -2642,7 +2642,7 @@ function viewReport(){
       barHTML(r.monthPct) +
       '<p class="small" style="margin:2px 0 10px">' + fmt(r.monthPct) + '% من هدف الشهر • المفروض تكون عند ' + fmt(r.monthPacePct) + '% النهاردة</p>' +
       '<div class="kv"><span class="k">الربح</span><span class="v">' + pf(r.monthMargin) + ' من ' + pf(r.monthGoalMargin) + '</span></div>' +
-      (r.monthGoalMargin > 0 ? barHTML((r.monthMargin / r.monthGoalMargin) * 100) : '') +
+      (r.monthGoalMargin > 0 && ui.showProfit ? barHTML((r.monthMargin / r.monthGoalMargin) * 100) : '') +
       '<p class="small muted" style="margin-top:8px">بنفس المعدل هتقفل الشهر على ' + fmt(r.monthProjected) + ' ج.م • فاضل ' + r.daysLeft + ' يوم</p>';
   } else {
     h += '<p class="small muted">مفيش هدف مسجل للشهر ده. حدده من «الأهداف والتطوير» عشان تشوف نسبة التقدم.</p>' +
@@ -2656,7 +2656,7 @@ function viewReport(){
     h += '<div class="kv"><span class="k">المبيعات</span><span class="v">' + fmt(r.yearSales) + ' من ' + fmt(r.yearGoalSales) + '</span></div>' + barHTML(r.yearPct) +
       '<p class="small" style="margin:2px 0 10px">' + fmt(r.yearPct) + '% من مجموع أهداف الشهور المسجلة</p>' +
       '<div class="kv"><span class="k">الربح</span><span class="v">' + pf(r.yearMargin) + ' من ' + pf(r.yearGoalMargin) + '</span></div>' +
-      (r.yearGoalMargin > 0 ? barHTML(r.yearMarginPct) : '');
+      (r.yearGoalMargin > 0 && ui.showProfit ? barHTML(r.yearMarginPct) : '');
   } else {
     h += '<div class="kv"><span class="k">مبيعات السنة</span><span class="v">' + fmt(r.yearSales) + '</span></div>' +
       '<div class="kv"><span class="k">ربح السنة</span><span class="v">' + pf(r.yearMargin) + '</span></div>' +
