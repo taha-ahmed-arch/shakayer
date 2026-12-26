@@ -54,6 +54,7 @@ h1,h2,h3,h4,p{margin:0}
   display:grid;place-items:center;cursor:pointer;
 }
 .icon-btn:active{background:rgba(255,255,255,.2)}
+.icon-btn.on{background:#f2c14e;color:#3b2a00}
 
 /* ---------- layout ---------- */
 main{padding:12px 12px calc(88px + env(safe-area-inset-bottom));max-width:720px;margin:0 auto}
@@ -324,6 +325,7 @@ select{appearance:none;background-image:url("data:image/svg+xml;utf8,<svg xmlns=
         <p>حسابات تجارة الشكاير المنسوجة</p>
       </div>
     </div>
+    <button class="icon-btn" id="profitBtn" type="button" aria-label="إظهار أو إخفاء أرقام الربح" title="إظهار/إخفاء أرقام الربح">👁</button>
     <button class="icon-btn" id="menuBtn" aria-label="خيارات">☰</button>
   </header>
 
@@ -381,13 +383,35 @@ function itemPurchases(state, itemId){
   return state.purchases.filter(function(p){ return p.itemId === itemId; }).slice().sort(sortByDate);
 }
 
+/* مصاريف الشحنة الإضافية (نقل، تنزيل، تحميل...) والهالك — جزء من التكلفة الحقيقية */
+function purExtra(p){ return toNum(p && p.extra); }
+function purGoods(p){ return toNum(p.qty) * toNum(p.price); }
+/* إجمالي اللي اتصرف على الشحنة: البضاعة + المصاريف */
+function purLanded(p){ return purGoods(p) + purExtra(p); }
+/* كمية الهالك بالشيكارة: نسبة من الكمية أو كمية صريحة */
+function purWasteQty(p){
+  var qty = toNum(p && p.qty);
+  if (qty <= 0) return 0;
+  var v = toNum(p.wasteVal);
+  if (v <= 0) return 0;
+  var w = (p.wasteMode === 'qty') ? v : qty * v / 100;
+  return Math.min(Math.max(w, 0), qty);
+}
+/* الكمية الصافية اللي فعلاً هتتباع (بعد ما الهالك ينقصها) */
+function purUsable(p){ return Math.max(toNum(p && p.qty) - purWasteQty(p), 0); }
+/* تكلفة الشيكارة الحقيقية = إجمالي التكلفة ÷ الكمية الصافية */
+function purUnitCost(p){
+  var u = purUsable(p);
+  return u > 0 ? purLanded(p) / u : 0;
+}
+
 /* متوسط التكلفة المرجّح للصنف من المشتريات لحد تاريخ معيّن (شامل اليوم نفسه) */
 function avgCostAt(state, itemId, date){
   var all = itemPurchases(state, itemId);
   var upto = all.filter(function(p){ return String(p.date).slice(0,10) <= String(date).slice(0,10); });
   var use = upto.length ? upto : all;
   var qty = 0, cost = 0;
-  use.forEach(function(p){ qty += toNum(p.qty); cost += toNum(p.qty) * toNum(p.price); });
+  use.forEach(function(p){ qty += purUsable(p); cost += purLanded(p); });
   return {
     avg: qty > 0 ? cost / qty : 0,
     qty: qty,
@@ -515,8 +539,8 @@ function stockRows(state){
     var bought = 0, sold = 0, cost = 0;
     state.purchases.forEach(function(p){
       if (p.itemId !== it.id) return;
-      bought += toNum(p.qty);
-      cost += toNum(p.qty) * toNum(p.price);
+      bought += purUsable(p);
+      cost += purLanded(p);
     });
     state.sales.forEach(function(s){ if (s.itemId === it.id) sold += toNum(s.qty); });
     var avg = bought > 0 ? cost / bought : 0;
@@ -533,7 +557,7 @@ function stockLedger(state, itemId){
   var events = [];
   state.purchases.forEach(function(p, i){
     if (p.itemId !== itemId) return;
-    events.push({ kind: 'buy', date: String(p.date).slice(0,10), seq: i, id: p.id, party: p.supplierId, qty: toNum(p.qty), price: toNum(p.price) });
+    events.push({ kind: 'buy', date: String(p.date).slice(0,10), seq: i, id: p.id, party: p.supplierId, qty: purUsable(p), price: toNum(p.price), extra: purExtra(p), waste: purWasteQty(p), unit: purUnitCost(p) });
   });
   state.sales.forEach(function(s, i){
     if (s.itemId !== itemId) return;
@@ -546,7 +570,7 @@ function stockLedger(state, itemId){
   });
   var bal = 0, bought = 0, sold = 0, buyCost = 0;
   events.forEach(function(e){
-    if (e.kind === 'buy'){ bal += e.qty; bought += e.qty; buyCost += e.qty * e.price; }
+    if (e.kind === 'buy'){ bal += e.qty; bought += e.qty; buyCost += e.qty * e.price + toNum(e.extra) + (toNum(e.waste) * e.price); }
     else { bal -= e.qty; sold += e.qty; }
     e.balance = round2(bal);
   });
@@ -571,7 +595,7 @@ function validateBackup(obj){
 /* ================= الحالة والتخزين ================= */
 var DB_KEY = 'shakayer_ledger_v1';
 var state = { items: [], customers: [], suppliers: [], purchases: [], sales: [], expenses: [], meta: {} };
-var ui = { tab: 'dash', storageOK: true, priceMode: 'items', goalMonth: '', logType: '', q: { sales: '', purchases: '', items: '', customers: '', suppliers: '', expenses: '', prices: '', log: '', stock: '' } };
+var ui = { tab: 'dash', storageOK: true, showProfit: false, priceMode: 'items', goalMonth: '', logType: '', q: { sales: '', purchases: '', items: '', customers: '', suppliers: '', expenses: '', prices: '', log: '', stock: '' } };
 
 function normalize(o){
   return {
@@ -603,6 +627,10 @@ function esc(s){
   return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){
     return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
   });
+}
+/* أرقام الربح بتظهر بنقط لحد ما تدوس علامة العين، والاختيار بيفضل محفوظ طول ما التطبيق مفتوح بس */
+function pf(v){
+  return ui.showProfit ? fmt(v) : '••••';
 }
 function fmt(n){
   var v = round2(toNum(n));
@@ -806,7 +834,7 @@ function viewDash(){
   h += '<div class="hero">' +
     '<div class="label">مبيعات ' + monthLabel(monthKey(today)) + '</div>' +
     '<div class="big">' + fmt(t.monthSales) + ' <span style="font-size:16px;font-weight:600">ج.م</span></div>' +
-    '<div class="meta"><span>الهامش: <b>' + fmt(t.monthMargin) + '</b> ج.م</span><span>عدد الصفقات: <b>' + fmt(t.monthCount) + '</b></span></div>' +
+    '<div class="meta"><span>الهامش: <b>' + pf(t.monthMargin) + '</b> ج.م</span><span>عدد الصفقات: <b>' + fmt(t.monthCount) + '</b></span></div>' +
   '</div>';
 
   h += '<div class="btn-row"><button class="btn btn-primary" data-action="newSale">بيع جديد</button><button class="btn btn-dark" data-action="newPurchase">شراء جديد</button></div>';
@@ -818,7 +846,7 @@ function viewDash(){
     stat('اللي عليه (للموردين)', t.payables, 'مستحق عليك', t.payables > 0 ? 'neg' : '') +
     stat('الكاش الصافي', cash.net, 'المحصّل − المدفوع − المصروفات', cash.net >= 0 ? 'pos' : 'neg') +
     stat('مصروفات الشهر', t.monthExpenses, monthLabel(monthKey(today)), '') +
-    stat('صافي الشهر', t.net, 'هامش − مصروفات', t.net >= 0 ? 'pos' : 'neg') +
+    statRaw('صافي الشهر', pf(t.net) + ' ج.م', 'هامش − مصروفات', t.net >= 0 ? 'pos' : 'neg') +
     statRaw('إنجاز هدف المبيعات', goal.sales > 0 ? fmt(Math.round(goalPct * 10) / 10) + '%' : '—', goal.sales > 0 ? 'من هدف ' + fmt(goal.sales) + ' ج.م' : 'حدد هدف من المزيد', goalPct >= 100 ? 'pos' : '') +
   '</div>';
 
@@ -858,7 +886,7 @@ function monthTable(series){
   if (!rows.length) return '';
   return '<table class="mtable"><thead><tr><th>الشهر</th><th>مبيعات</th><th>هامش</th></tr></thead><tbody>' +
     rows.map(function(s){
-      return '<tr><td>' + monthLabel(s.ym) + '</td><td>' + fmt(s.revenue) + '</td><td>' + fmt(s.margin) + '</td></tr>';
+      return '<tr><td>' + monthLabel(s.ym) + '</td><td>' + fmt(s.revenue) + '</td><td>' + pf(s.margin) + '</td></tr>';
     }).join('') + '</tbody></table>';
 }
 function helpCard(collapsed){
@@ -896,7 +924,7 @@ function salesSummaryHTML(){
   });
   return stripHTML([
     { k: 'مبيعات معروضة', v: fmt(rev), d: arPlural(rows.length, 'صفقة', 'صفقتين', 'صفقات') },
-    { k: 'هامشها', v: fmt(mar), d: rev > 0 ? fmt((mar / rev) * 100) + '% من المبيعات' : '', cls: mar >= 0 ? 'pos' : 'neg' },
+    { k: 'هامشها', v: pf(mar), d: rev > 0 ? fmt((mar / rev) * 100) + '% من المبيعات' : '', cls: mar >= 0 ? 'pos' : 'neg' },
     { k: 'لسه متحصّلش', v: fmt(due), d: 'من الصفقات دي', cls: due > 0 ? 'neg' : '' }
   ]);
 }
@@ -907,7 +935,7 @@ function listSales(){
     var c = saleCalc(state, s);
     var total = c.revenue, paid = toNum(s.paid), rest = total - paid;
     var payBadge = rest <= 0.5 ? '<span class="badge pos">مسدد</span>' : paid > 0 ? '<span class="badge warn">متبقي ' + fmt(rest) + '</span>' : '<span class="badge neg">غير مسدد</span>';
-    var mBadge = '<span class="badge ' + (c.margin >= 0 ? 'pos' : 'neg') + '">هامش ' + fmt(c.margin) + '</span>';
+    var mBadge = '<span class="badge ' + (c.margin >= 0 ? 'pos' : 'neg') + '">هامش ' + pf(c.margin) + '</span>';
     return '<button class="row" data-action="editSale" data-id="' + s.id + '">' +
       '<span class="l1"><span class="title">' + esc(customerName(s.customerId)) + '</span><span class="amt">' + fmt(total) + '</span></span>' +
       '<span class="l2">' + esc(itemName(s.itemId)) + ' • ' + fmt(s.qty) + ' × ' + fmt(s.price) + ' • ' + dmy(s.date) + '</span>' +
@@ -933,11 +961,14 @@ function filteredPurchases(){
 }
 function purchasesSummaryHTML(){
   var rows = filteredPurchases();
-  var tot = 0, paid = 0;
-  rows.forEach(function(p){ tot += toNum(p.qty) * toNum(p.price); paid += toNum(p.paid); });
+  var tot = 0, paid = 0, extra = 0, waste = 0;
+  rows.forEach(function(p){ tot += purGoods(p); paid += toNum(p.paid); extra += purExtra(p); waste += purWasteQty(p); });
   return stripHTML([
     { k: 'مشتريات معروضة', v: fmt(tot), d: arPlural(rows.length, 'عملية', 'عمليتين', 'عمليات') },
-    { k: 'المدفوع منها', v: fmt(paid), d: tot > 0 ? fmt((paid / tot) * 100) + '% من الإجمالي' : '', cls: 'pos' },
+    { k: 'مصاريف إضافية', v: fmt(extra), d: 'نقل وتنزيل وتحميل' },
+    { k: 'هالك', v: fmt(waste), d: 'شيكارة ناقصة من الكمية' },
+    { k: 'التكلفة الحقيقية', v: fmt(tot + extra), d: 'البضاعة + المصاريف', cls: 'pos' },
+    { k: 'المدفوع منها', v: fmt(paid), d: tot > 0 ? fmt((paid / tot) * 100) + '% من البضاعة' : '' },
     { k: 'المتبقي للموردين', v: fmt(tot - paid), d: 'من العمليات دي', cls: (tot - paid) > 0 ? 'neg' : '' }
   ]);
 }
@@ -945,12 +976,17 @@ function listPurchases(){
   var rows = filteredPurchases();
   if (!rows.length) return emptyBox('purchases', ui.q.purchases ? 'مفيش نتائج للبحث ده.' : 'مفيش مشتريات لسه. سجّل أول شحنة جاية.');
   return rows.map(function(p){
-    var total = toNum(p.qty) * toNum(p.price), paid = toNum(p.paid), rest = total - paid;
+    var total = purGoods(p), paid = toNum(p.paid), rest = total - paid, extra = purExtra(p);
     var payBadge = rest <= 0.5 ? '<span class="badge pos">مسدد</span>' : paid > 0 ? '<span class="badge warn">متبقي ' + fmt(rest) + '</span>' : '<span class="badge neg">غير مسدد</span>';
+    var extraBadge = extra > 0 ? '<span class="badge">+ مصاريف ' + fmt(extra) + '</span>' : '';
+    var waste = purWasteQty(p);
+    var wasteBadge = waste > 0 ? '<span class="badge warn">هالك ' + fmt(waste) + '</span>' : '';
     return '<button class="row" data-action="editPurchase" data-id="' + p.id + '">' +
       '<span class="l1"><span class="title">' + esc(supplierName(p.supplierId)) + '</span><span class="amt">' + fmt(total) + '</span></span>' +
-      '<span class="l2">' + esc(itemName(p.itemId)) + ' • ' + fmt(p.qty) + ' × ' + fmt(p.price) + ' • ' + dmy(p.date) + '</span>' +
-      '<span class="l3"><span class="badges" style="margin:0">' + payBadge + '</span></span>' +
+      '<span class="l2">' + esc(itemName(p.itemId)) + ' • ' + fmt(p.qty) + ' × ' + fmt(p.price) + ' • ' + dmy(p.date) +
+        (waste > 0 ? ' • صافي ' + fmt(purUsable(p)) : '') +
+        ((extra > 0 || waste > 0) ? ' • تكلفة الشيكارة ' + fmt(purUnitCost(p)) : '') + '</span>' +
+      '<span class="l3"><span class="badges" style="margin:0">' + payBadge + extraBadge + wasteBadge + '</span></span>' +
       '</button>';
   }).join('');
 }
@@ -1248,7 +1284,7 @@ function updateSalePreview(form){
   var margin = (price - c.avg) * qty;
   box.innerHTML = '<span>الإجمالي: <b>' + fmt(total) + '</b> ج.م</span>' +
     '<span>متوسط التكلفة: <b>' + fmt(c.avg) + '</b></span>' +
-    '<span>الهامش: <b style="color:' + (margin >= 0 ? '#177245' : '#b3261e') + '">' + fmt(margin) + '</b> ج.م</span>' +
+    '<span>الهامش: <b style="color:' + (margin >= 0 ? '#177245' : '#b3261e') + '">' + pf(margin) + '</b> ج.م</span>' +
     (c.fallback ? '<span class="tiny" style="width:100%">مفيش مشتريات للصنف قبل التاريخ ده، فالتكلفة محسوبة على كل المشتريات.</span>' : '');
 }
 function saveSaleForm(form){
@@ -1288,6 +1324,18 @@ function openPurchase(p){
       '<div class="field"><label>الكمية (شيكارة)</label><input type="number" name="qty" inputmode="decimal" step="any" min="0" value="' + (p ? p.qty : '') + '" placeholder="0"></div>' +
       '<div class="field"><label>سعر الشيكارة (ج.م)</label><input type="number" name="price" inputmode="decimal" step="any" min="0" value="' + (p ? p.price : '') + '" placeholder="0"></div>' +
     '</div>' +
+    '<div class="two">' +
+      '<div class="field"><label>مصاريف إضافية (ج.م)</label><input type="number" name="extra" inputmode="decimal" step="any" min="0" value="' + (p ? (p.extra || '') : '') + '" placeholder="0"></div>' +
+      '<div class="field"><label>نوع المصاريف</label><input type="text" name="extraNote" value="' + esc(p ? (p.extraNote || '') : '') + '" placeholder="نقل، تنزيل، تحميل"></div>' +
+    '</div>' +
+    '<div class="two">' +
+      '<div class="field"><label>الهالك</label><select name="wasteMode">' +
+        '<option value="pct"' + ((p && p.wasteMode === 'qty') ? '' : ' selected') + '>نسبة %</option>' +
+        '<option value="qty"' + ((p && p.wasteMode === 'qty') ? ' selected' : '') + '>كمية (شيكارة)</option>' +
+      '</select></div>' +
+      '<div class="field"><label>قيمة الهالك</label><input type="number" name="wasteVal" inputmode="decimal" step="any" min="0" value="' + (p && p.wasteVal ? p.wasteVal : '') + '" placeholder="0"></div>' +
+    '</div>' +
+    '<p class="tiny muted" style="margin:-6px 0 10px">المصاريف والهالك بيتحسبوا على تكلفة الشحنة. الهالك بينقص الكمية اللي في المخزون، فتكلفة الشيكارة الحقيقية بتطلع على الصافي.</p>' +
     '<div class="preview" id="purchasePreview"></div>' +
     '<div class="field"><label>المدفوع (ج.م)</label><input type="number" name="paid" inputmode="decimal" step="any" min="0" value="' + (p ? p.paid : '') + '" placeholder="0"></div>' +
     '<div class="btn-row" style="margin-top:-4px"><button type="button" class="btn btn-ghost" data-action="fillPaid" data-val="full">دفع الكل</button><button type="button" class="btn btn-ghost" data-action="fillPaid" data-val="none">مدفعش حاجة</button></div>' +
@@ -1304,9 +1352,24 @@ function openPurchase(p){
 function updatePurchasePreview(form){
   var box = form.querySelector('#purchasePreview');
   if (!box) return;
-  var qty = toNum(fv(form, 'qty')), price = toNum(fv(form, 'price'));
+  var qty = toNum(fv(form, 'qty')), price = toNum(fv(form, 'price')), extra = toNum(fv(form, 'extra'));
   var paid = toNum(fv(form, 'paid'));
-  box.innerHTML = '<span>الإجمالي: <b>' + fmt(qty * price) + '</b> ج.م</span><span>المتبقي للمورد: <b>' + fmt(Math.max(qty * price - paid, 0)) + '</b> ج.م</span>';
+  var mode = fv(form, 'wasteMode') === 'qty' ? 'qty' : 'pct';
+  var wVal = toNum(fv(form, 'wasteVal'));
+  var goods = qty * price, landed = goods + extra;
+  var waste = qty > 0 ? Math.min(Math.max(mode === 'qty' ? wVal : qty * wVal / 100, 0), qty) : 0;
+  var usable = Math.max(qty - waste, 0);
+  var unit = usable > 0 ? landed / usable : 0;
+  var html = '<span>البضاعة: <b>' + fmt(goods) + '</b> ج.م</span>';
+  if (extra > 0) html += '<span>المصاريف: <b>' + fmt(extra) + '</b> ج.م</span>';
+  if (extra > 0 || waste > 0) html += '<span>إجمالي التكلفة: <b>' + fmt(landed) + '</b> ج.م</span>';
+  if (waste > 0){
+    html += '<span>الهالك: <b>' + fmt(waste) + '</b> شيكارة (' + (qty > 0 ? fmt((waste / qty) * 100) : '0') + '%)</span>' +
+      '<span>الصافي للبيع: <b>' + fmt(usable) + '</b> شيكارة</span>';
+  }
+  if (usable > 0) html += '<span>تكلفة الشيكارة الحقيقية: <b>' + fmt(unit) + '</b> ج.م</span>';
+  html += '<span>المتبقي للمورد: <b>' + fmt(Math.max(goods - paid, 0)) + '</b> ج.م</span>';
+  box.innerHTML = html;
 }
 function savePurchaseForm(form){
   var date = fv(form, 'date') || todayISO();
@@ -1320,7 +1383,7 @@ function savePurchaseForm(form){
   if (qty <= 0){ toast('الكمية لازم تكون أكبر من صفر'); return; }
   if (price <= 0){ toast('اكتب سعر الشراء'); return; }
   var editId = form.dataset.id;
-  var rec = { id: editId || uid('pur'), date: date, itemId: itemId, supplierId: supplierId, qty: qty, price: price, paid: toNum(fv(form, 'paid')), note: (fv(form, 'note') || '').trim() };
+  var rec = { id: editId || uid('pur'), date: date, itemId: itemId, supplierId: supplierId, qty: qty, price: price, paid: toNum(fv(form, 'paid')), note: (fv(form, 'note') || '').trim(), extra: toNum(fv(form, 'extra')), extraNote: (fv(form, 'extraNote') || '').trim(), wasteMode: (fv(form, 'wasteMode') === 'qty' ? 'qty' : 'pct'), wasteVal: toNum(fv(form, 'wasteVal')) };
   if (editId){ var i = state.purchases.findIndex(function(p){ return p.id === editId; }); if (i >= 0) state.purchases[i] = rec; }
   else state.purchases.push(rec);
   save(); closeSheet(); render(true); toast('تم حفظ الشراء');
@@ -1590,7 +1653,7 @@ function updateCalc(){
   if (!cost || !mar || !out) return;
   var c = toNum(cost.value), m = toNum(mar.value);
   var price = c * (1 + m / 100);
-  out.innerHTML = '<span>سعر البيع المقترح: <b>' + fmt(price) + '</b> ج.م</span><span>ربح الشيكارة: <b>' + fmt(price - c) + '</b> ج.م</span>';
+  out.innerHTML = '<span>سعر البيع المقترح: <b>' + fmt(price) + '</b> ج.م</span><span>ربح الشيكارة: <b>' + pf(price - c) + '</b> ج.م</span>';
 }
 function listCustomerPrices(){
   var rows = filteredParties('customer');
@@ -1794,7 +1857,7 @@ function alertsHTML(){
     var c = saleCalc(state, s);
     if (c.margin < 0){ negCount++; negSum += c.margin; }
   });
-  if (negCount > 0) list.push({ i: 'down', t: arPlural(negCount, 'صفقة', 'صفقتين', 'صفقات') + ' بهامش سالب آخر ٩٠ يوم (خسارة ' + fmt(Math.abs(negSum)) + ' ج.م)', a: 'tab', tab: 'sales' });
+  if (negCount > 0) list.push({ i: 'down', t: arPlural(negCount, 'صفقة', 'صفقتين', 'صفقات') + ' بهامش سالب آخر ٩٠ يوم (خسارة ' + pf(Math.abs(negSum)) + ' ج.م)', a: 'tab', tab: 'sales' });
 
   var low = [];
   stockRows(state).forEach(function(r){
@@ -2120,6 +2183,12 @@ function openMenu(){
     '<p class="tiny muted" style="margin-top:12px;text-align:center">البيانات محفوظة على التليفون نفسه جوه المتصفح. اعمل نسخة احتياطية كل فترة.</p>');
 }
 document.getElementById('menuBtn').addEventListener('click', openMenu);
+document.getElementById('profitBtn').addEventListener('click', function(){
+  ui.showProfit = !ui.showProfit;
+  this.classList.toggle('on', ui.showProfit);
+  this.textContent = ui.showProfit ? '🙈' : '👁';
+  render();
+});
 document.getElementById('sheetClose').addEventListener('click', closeSheet);
 document.getElementById('backdrop').addEventListener('click', closeSheet);
 document.addEventListener('keydown', function(e){ if (e.key === 'Escape') closeSheet(); });
