@@ -968,6 +968,7 @@ function priceDropImpact(state, dropPct){
 /* ================= الحالة والتخزين ================= */
 var DB_KEY = 'shakayer_ledger_v1';
 var state = { items: [], customers: [], suppliers: [], purchases: [], sales: [], expenses: [], meta: {} };
+var APP_BUILD = { v: 'v25', date: '26/12/2026' };
 var ui = { tab: 'dash', storageOK: true, showProfit: false, priceMode: 'items', goalMonth: '', logType: '', q: { sales: '', purchases: '', items: '', customers: '', suppliers: '', expenses: '', prices: '', log: '', stock: '' } };
 
 function normalize(o){
@@ -1097,6 +1098,7 @@ function render(keepScroll){
   if (ui.tab === 'whatif') updateDrop();
   renderTabs();
   renderWarn();
+  if (ui.tab === 'more') setTimeout(fillBuildLine, 0);
   if (!keepScroll) window.scrollTo(0, 0);
 }
 function viewHTML(){
@@ -2019,6 +2021,16 @@ function saveExpenseForm(form){
 function subHead(title){
   return '<div class="subhead"><button class="back-btn" data-action="goMore">‹ المزيد</button><span class="sub-title">' + esc(title) + '</span></div>';
 }
+/* سطر النسخة: رقم البناء من ثابت واحد + اسم الكاش اللي شغال فعلاً على الجهاز */
+function buildLineText(){ return 'النسخة ' + APP_BUILD.v + ' — ' + APP_BUILD.date; }
+function fillBuildLine(){
+  var el = document.getElementById('buildLine');
+  if (!el || !window.caches || !caches.keys) return;
+  caches.keys().then(function(keys){
+    var mine = (keys || []).filter(function(k){ return String(k).indexOf('shakayer-') === 0; });
+    if (mine.length) el.textContent = buildLineText() + ' • ' + mine.sort().slice(-1)[0];
+  }).catch(function(){});
+}
 function viewMore(){
   var rows = [
     { tab: 'items', title: 'الأصناف', desc: arPlural(state.items.length, 'صنف', 'صنفين', 'أصناف') + ' • المقاس والوزن والسعر' },
@@ -2044,6 +2056,7 @@ function viewMore(){
       '<span class="l1"><span class="title"><svg class="row-ico" viewBox="0 0 24 24" aria-hidden="true">' + (ICONS[r.tab] || ICONS.items) + '</svg>' + esc(r.title) + '</span><span class="chev">‹</span></span>' +
       '<span class="l2">' + esc(r.desc) + '</span></button>';
   }).join('') + '</div>' +
+  '<p class="tiny muted" id="buildLine" style="text-align:center;margin:14px 0 2px">' + esc(buildLineText()) + '</p>' +
   '<div class="card" style="margin-top:14px"><h3>النسخة الاحتياطية</h3>' +
     '<p class="tiny muted" style="margin-bottom:10px">البيانات محفوظة على التليفون نفسه. نزّل نسخة كل فترة، أو ابعت الملف لنفسك على واتساب.</p>' +
     '<button class="btn btn-primary" data-action="exportFile">تنزيل نسخة (ملف)</button>' +
