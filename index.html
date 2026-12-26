@@ -128,7 +128,7 @@ main{padding:12px 12px calc(88px + env(safe-area-inset-bottom));max-width:720px;
 .field{margin-bottom:12px}
 .field label{display:block;font-size:12.5px;font-weight:600;color:var(--muted);margin-bottom:5px}
 .field .hint{font-size:11.5px;color:var(--muted);margin-top:4px;font-weight:400}
-input[type=text],input[type=number],input[type=tel],input[type=date],input[type=month],select,textarea{
+input[type=text],input[type=number],input[type=tel],input[type=date],input[type=month],input[type=password],select,textarea{
   width:100%;min-height:48px;border-radius:12px;border:1px solid var(--line);
   background:#fbfcfb;padding:10px 12px;font-size:16px;outline:none;
 }
@@ -252,9 +252,29 @@ select{appearance:none;background-image:url("data:image/svg+xml;utf8,<svg xmlns=
   .stat-grid{grid-template-columns:repeat(4,1fr)}
   main{padding-left:20px;padding-right:20px}
 }
+/* ---------- قفل الشاشة ---------- */
+.lock{position:fixed;inset:0;z-index:120;background:var(--brand);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:32px 20px;text-align:center}
+.lock-mark{width:66px;height:66px;border-radius:20px;background:rgba(255,255,255,.14);display:grid;place-items:center;font-size:30px;font-weight:800;margin-bottom:14px}
+.lock h2{font-size:20px;font-weight:800;margin:0 0 6px}
+.lock .sub{margin:0 0 22px;font-size:13px;color:rgba(255,255,255,.72)}
+.lock .pin-in{width:100%;max-width:260px;box-sizing:border-box;text-align:center;font-size:24px;letter-spacing:10px;padding:12px 10px;border-radius:14px;border:1.5px solid rgba(255,255,255,.28);background:rgba(255,255,255,.10);color:#fff;outline:none}
+.lock .pin-in::placeholder{letter-spacing:normal;font-size:14px;color:rgba(255,255,255,.45)}
+.lock .pin-in:focus{border-color:#fff;background:rgba(255,255,255,.16)}
+.lock .lock-btn{margin-top:14px;width:100%;max-width:260px;padding:13px;border-radius:14px;border:0;background:#fff;color:var(--brand);font-weight:800;font-size:15px;cursor:pointer}
+.lock .lock-err{margin-top:12px;font-size:13px;color:#ffd9d6;min-height:20px}
+.lock.shake{animation:lockshake .3s}
+@keyframes lockshake{0%,100%{transform:translateX(0)}25%{transform:translateX(-7px)}75%{transform:translateX(7px)}}
 </style>
 </head>
 <body>
+<div class="lock hidden" id="lockScreen" role="dialog" aria-modal="true" aria-label="قفل التطبيق">
+  <div class="lock-mark">ش</div>
+  <h2>دفتر الشكاير</h2>
+  <p class="sub">ادخل الرقم السري عشان تفتح</p>
+  <input class="pin-in" id="lockPin" type="password" inputmode="numeric" autocomplete="off" maxlength="6" placeholder="الرقم السري" aria-label="الرقم السري">
+  <button class="lock-btn" id="lockBtn" type="button">دخول</button>
+  <div class="lock-err" id="lockErr"></div>
+</div>
 <div class="app">
   <header class="topbar">
     <div class="brand">
@@ -1415,7 +1435,7 @@ function viewMore(){
     '<p class="tiny muted" style="margin-bottom:10px">البيانات محفوظة على التليفون نفسه. نزّل نسخة كل فترة، أو ابعت الملف لنفسك على واتساب.</p>' +
     '<button class="btn btn-primary" data-action="exportFile">تنزيل نسخة (ملف)</button>' +
     '<button class="btn btn-ghost" data-action="importSheet">استيراد نسخة</button>' +
-  '</div>';
+  '</div>' + lockCardHTML();
 }
 
 /* ================= الأسعار ================= */
@@ -1910,6 +1930,9 @@ document.addEventListener('click', function(e){
     case 'goItems': ui.tab = 'items'; render(); break;
     case 'priceMode': ui.priceMode = el.dataset.mode; render(); break;
     case 'logType': ui.logType = el.dataset.type; render(); break;
+    case 'lockOn': openLockSet(false); break;
+    case 'lockChange': openLockSet(true); break;
+    case 'lockOff': openLockOff(); break;
     case 'itemPrices': openItemPrices(id); break;
     case 'stockItem': openStockItem(id); break;
     case 'customerPrices': openCustomerPrices(id); break;
@@ -2037,6 +2060,8 @@ document.addEventListener('submit', function(e){
   else if (form.id === 'formExpense') saveExpenseForm(form);
   else if (form.id === 'formLog') saveLogForm(form);
   else if (form.id === 'formGoal') saveGoalForm(form);
+  else if (form.id === 'formLockSet') saveLockForm(form);
+  else if (form.id === 'formLockOff') saveLockOffForm(form);
 });
 function openMenu(){
   openSheet('خيارات', '' +
@@ -2053,9 +2078,124 @@ document.getElementById('sheetClose').addEventListener('click', closeSheet);
 document.getElementById('backdrop').addEventListener('click', closeSheet);
 document.addEventListener('keydown', function(e){ if (e.key === 'Escape') closeSheet(); });
 
+/* ================= قفل الشاشة (PIN) ================= */
+var LOCK_KEY = 'shakayer_lock_v1';
+function lockGet(){
+  try {
+    var raw = localStorage.getItem(LOCK_KEY);
+    if (!raw) return null;
+    var o = JSON.parse(raw);
+    if (o && typeof o.pin === 'string' && /^[0-9]{4,6}$/.test(o.pin)) return o;
+  } catch (e){}
+  return null;
+}
+function lockSet(pin){
+  try { localStorage.setItem(LOCK_KEY, JSON.stringify({ pin: String(pin), at: new Date().toISOString() })); }
+  catch (e){ ui.storageOK = false; renderWarn(); }
+}
+function lockRemove(){ try { localStorage.removeItem(LOCK_KEY); } catch (e){} }
+function showLockScreen(){
+  var el = document.getElementById('lockScreen');
+  if (!el) return;
+  el.classList.remove('hidden');
+  document.documentElement.style.overflow = 'hidden';
+  var inp = document.getElementById('lockPin');
+  inp.value = '';
+  document.getElementById('lockErr').textContent = '';
+  setTimeout(function(){ try { inp.focus(); } catch (e){} }, 80);
+}
+function hideLockScreen(){
+  var el = document.getElementById('lockScreen');
+  if (el) el.classList.add('hidden');
+  document.documentElement.style.overflow = '';
+}
+function lockError(msg){
+  var box = document.getElementById('lockScreen');
+  document.getElementById('lockErr').textContent = msg;
+  var inp = document.getElementById('lockPin');
+  inp.value = '';
+  try { inp.focus(); } catch (e){}
+  box.classList.remove('shake');
+  void box.offsetWidth;
+  box.classList.add('shake');
+}
+function submitLockPin(){
+  var lk = lockGet();
+  if (!lk){ hideLockScreen(); render(); return; }
+  var val = (document.getElementById('lockPin').value || '').replace(/[^0-9]/g, '');
+  if (val === lk.pin){ hideLockScreen(); render(); }
+  else lockError(val ? 'الرقم غلط، جرّب تاني' : 'اكتب الرقم السري');
+}
+function lockCardHTML(){
+  var lk = lockGet();
+  return '<div class="card" style="margin-top:14px"><h3>قفل التطبيق</h3>' +
+    '<p class="tiny muted" style="margin-bottom:10px">' +
+      (lk ? 'القفل شغال. التطبيق بيطلب الرقم السري كل مرة تفتحه.' : 'مفيش قفل دلوقتي. تقدر تحط رقم سري ٤ أو ٦ أرقام يمنع أي حد يفتح التطبيق.') +
+    '</p>' +
+    (lk
+      ? '<button class="btn btn-ghost" data-action="lockChange">تغيير الرقم السري</button>' +
+        '<button class="btn btn-danger" data-action="lockOff">إلغاء القفل</button>'
+      : '<button class="btn btn-primary" data-action="lockOn">تفعيل القفل</button>') +
+  '</div>';
+}
+function openLockSet(isChange){
+  var lk = lockGet();
+  var html = '<form id="formLockSet" data-change="' + (isChange ? '1' : '') + '">' +
+    (isChange && lk ? '<div class="field"><label>الرقم السري الحالي</label><input type="password" name="current" inputmode="numeric" autocomplete="off" maxlength="6"></div>' : '') +
+    '<div class="field"><label>عدد أرقام القفل</label><select name="len"><option value="4">٤ أرقام</option><option value="6">٦ أرقام</option></select></div>' +
+    '<div class="field"><label>الرقم السري الجديد</label><input type="password" name="pin" inputmode="numeric" autocomplete="off" maxlength="6" placeholder="أرقام بس"></div>' +
+    '<div class="field"><label>تأكيد الرقم السري</label><input type="password" name="pin2" inputmode="numeric" autocomplete="off" maxlength="6"></div>' +
+    '<p class="tiny muted" style="margin-bottom:12px">لو نسيت الرقم مفيش استرجاع، فاحفظه في مكان أمين.</p>' +
+    '<button class="btn btn-primary" type="submit">' + (isChange ? 'تغيير الرقم' : 'تفعيل القفل') + '</button>' +
+  '</form>';
+  openSheet(isChange ? 'تغيير الرقم السري' : 'تفعيل قفل التطبيق', html);
+}
+function saveLockForm(form){
+  var isChange = form.dataset.change === '1';
+  var cur = lockGet();
+  var pin = (fv(form, 'pin') || '').replace(/[^0-9]/g, '');
+  var pin2 = (fv(form, 'pin2') || '').replace(/[^0-9]/g, '');
+  var want = parseInt(fv(form, 'len'), 10) === 6 ? 6 : 4;
+  if (isChange && cur){
+    var old = (fv(form, 'current') || '').replace(/[^0-9]/g, '');
+    if (old !== cur.pin){ toast('الرقم الحالي غلط'); return; }
+  }
+  if (!pin){ toast('اكتب الرقم السري'); return; }
+  if (pin.length !== want){ toast('الرقم لازم يكون ' + (want === 6 ? '٦' : '٤') + ' أرقام'); return; }
+  if (pin !== pin2){ toast('الرقمين مش زي بعض'); return; }
+  lockSet(pin);
+  closeSheet(); render(true);
+  toast(isChange ? 'تم تغيير الرقم السري' : 'تم تفعيل القفل');
+}
+function openLockOff(){
+  openSheet('إلغاء القفل', '<form id="formLockOff">' +
+    '<p class="small muted" style="margin-bottom:12px">اكتب الرقم السري الحالي عشان تقفل الخاصية وتشيل القفل.</p>' +
+    '<div class="field"><label>الرقم السري الحالي</label><input type="password" name="current" inputmode="numeric" autocomplete="off" maxlength="6"></div>' +
+    '<button class="btn btn-danger" type="submit">إلغاء القفل</button>' +
+  '</form>');
+}
+function saveLockOffForm(form){
+  var cur = lockGet();
+  if (!cur){ closeSheet(); render(true); return; }
+  var old = (fv(form, 'current') || '').replace(/[^0-9]/g, '');
+  if (old !== cur.pin){ toast('الرقم غلط'); return; }
+  lockRemove();
+  closeSheet(); render(true);
+  toast('اتشال القفل');
+}
+document.getElementById('lockBtn').addEventListener('click', submitLockPin);
+document.getElementById('lockPin').addEventListener('keydown', function(e){
+  if (e.key === 'Enter'){ e.preventDefault(); submitLockPin(); }
+});
+document.getElementById('lockPin').addEventListener('input', function(){
+  this.value = this.value.replace(/[^0-9]/g, '');
+  var lk = lockGet();
+  if (lk && this.value.length === lk.pin.length) submitLockPin();
+});
+
 /* ================= التشغيل ================= */
 loadState();
-render();
+if (lockGet()) showLockScreen(); else render();
 </script>
 </body>
 </html>
