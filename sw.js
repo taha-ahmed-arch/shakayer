@@ -1,9 +1,9 @@
 /* دفتر الشكاير — service worker
    بيخزّن التطبيق كامل على الجهاز عشان يفتح من غير نت.
    مع كل نشر جديد بنغيّر رقم النسخة، فالنسخة القديمة بتتمسح والجديدة بتحل مكانها. */
-var VERSION = 'shakayer-v19-2026-12-26';
+var VERSION = 'shakayer-v20-2026-12-26';
 var SHELL = './index.html';
-var ASSETS = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './icon-512-maskable.png', './aref-ruqaa-bold.woff2', './header-lockup.png', './apple-touch-icon.png'];
+var ASSETS = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './icon-512-maskable.png', './aref-ruqaa-bold.woff2', './watermark-stamp.png', './header-lockup.png', './apple-touch-icon.png'];
 
 self.addEventListener('install', function (event) {
   event.waitUntil(
