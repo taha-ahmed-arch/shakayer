@@ -1098,6 +1098,44 @@ function emptyBox(iconKey, text){
 function searchBox(placeholder){
   return '<div class="field search"><input type="text" id="q" value="' + esc(ui.q[ui.tab] || '') + '" placeholder="' + esc(placeholder) + '"></div>';
 }
+/* بحث سريع من الشاشة الرئيسية: عميل أو مورد أو صنف بالاسم أو التليفون */
+function normAr(v){
+  return String(v == null ? '' : v).toLowerCase()
+    .replace(/[\u064B-\u0652\u0670\u0640]/g, '')
+    .replace(/[\u0623\u0625\u0622]/g, '\u0627')
+    .replace(/\u0649/g, '\u064A')
+    .replace(/\u0629/g, '\u0647')
+    .trim();
+}
+function normPhone(v){ return String(v == null ? '' : v).replace(/[^0-9]/g, ''); }
+function globalSearchHTML(qRaw){
+  var q = normAr(qRaw), qp = normPhone(qRaw);
+  if (!q) return '';
+  var out = [];
+  state.customers.forEach(function(c){
+    if (normAr(c.name).indexOf(q) >= 0 || (qp.length >= 3 && normPhone(c.phone).indexOf(qp) >= 0))
+      out.push({ kind: 'customer', id: c.id, title: c.name, sub: c.phone || '', label: 'عميل' });
+  });
+  state.suppliers.forEach(function(p){
+    if (normAr(p.name).indexOf(q) >= 0 || (qp.length >= 3 && normPhone(p.phone).indexOf(qp) >= 0))
+      out.push({ kind: 'supplier', id: p.id, title: p.name, sub: p.phone || '', label: 'مورد' });
+  });
+  state.items.forEach(function(it){
+    if (normAr(it.name).indexOf(q) >= 0)
+      out.push({ kind: 'item', id: it.id, title: it.name, sub: itemSpecs(it), label: 'صنف' });
+  });
+  if (!out.length) return '<div class="card" style="margin-bottom:12px"><p class="small muted" style="margin:0">مفيش حاجة بالاسم أو الرقم ده.</p></div>';
+  var shown = out.slice(0, 25);
+  return '<div class="list" style="margin-bottom:12px">' + shown.map(function(r){
+    var act = r.kind === 'item' ? 'stockItem' : 'partyDetail';
+    var kindAttr = r.kind === 'item' ? '' : ' data-kind="' + r.kind + '"';
+    return '<button class="row" data-action="' + act + '" data-id="' + r.id + '"' + kindAttr + '>' +
+      '<span class="l1"><span class="title">' + esc(r.title) + '</span><span class="badge brand">' + r.label + '</span></span>' +
+      (r.sub ? '<span class="l2">' + esc(r.sub) + '</span>' : '') + '</button>';
+  }).join('') +
+    (out.length > shown.length ? '<p class="tiny muted" style="padding:6px 4px;margin:0">فيه ' + (out.length - shown.length) + ' نتيجة كمان — اكتب حروف أكتر.</p>' : '') +
+  '</div>';
+}
 
 /* ================= لوحة التحكم ================= */
 function chartSVG(series){
@@ -1138,6 +1176,8 @@ function viewDash(){
   var goalPct = goal.sales > 0 ? (t.monthSales / goal.sales) * 100 : 0;
   var hasData = state.items.length || state.purchases.length || state.sales.length;
   var h = '';
+  h += '<div class="field search" style="margin:0 0 10px"><input type="text" id="gq" autocomplete="off" value="' + esc(ui.gq || '') + '" placeholder="دوّر على عميل أو مورد أو صنف — بالاسم أو التليفون"></div>' +
+    '<div id="gqResults">' + globalSearchHTML(ui.gq) + '</div>';
 
   if (!hasData){
     h += '<div class="card">' +
@@ -2593,6 +2633,12 @@ document.addEventListener('click', function(e){
   }
 });
 document.addEventListener('input', function(e){
+  if (e.target.id === 'gq'){
+    ui.gq = e.target.value;
+    var gb = document.getElementById('gqResults');
+    if (gb) gb.innerHTML = globalSearchHTML(ui.gq);
+    return;
+  }
   if (e.target.id === 'q'){
     ui.q[ui.tab] = e.target.value;
     refreshList();
