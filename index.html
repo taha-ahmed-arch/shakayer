@@ -590,6 +590,220 @@ function validateBackup(obj){
   need.forEach(function(k){ if (!Array.isArray(obj[k])) throw new Error('النسخة ناقصة: ' + k); });
   return true;
 }
+/* ---------- حاسبة الشراء قبل ما تشتري ---------- */
+function purchaseCalc(o){
+  var qty = toNum(o.qtyK) * 1000;
+  var goods = (qty / 1000) * toNum(o.priceK);
+  var extra = toNum(o.transport) + toNum(o.storage);
+  var landed = goods + extra;
+  var wastePct = toNum(o.wastePct);
+  var wasteQty = qty * wastePct / 100;
+  var usable = Math.max(qty - wasteQty, 0);
+  var unit = usable > 0 ? landed / usable : 0;
+  var minPrice = unit * (1 + toNum(o.marginPct) / 100);
+  return {
+    qty: round2(qty), goods: round2(goods), extra: round2(extra), landed: round2(landed),
+    wasteQty: round2(wasteQty), usable: round2(usable), unit: round2(unit),
+    minPrice: round2(minPrice), minPriceK: round2(minPrice * 1000),
+    revenue: round2(minPrice * usable), profit: round2(minPrice * usable - landed)
+  };
+}
+
+/* ---------- ربح كل شحنة شراء لما تتباع (أول ما يجي أول ما يخرج) ---------- */
+function batchProfits(state){
+  var out = [], byItem = {};
+  state.purchases.forEach(function(p){
+    var b = {
+      id: p.id, date: String(p.date).slice(0, 10), itemId: p.itemId, supplierId: p.supplierId,
+      bought: purUsable(p), unit: purUnitCost(p), landed: purLanded(p),
+      soldQty: 0, revenue: 0, cost: 0, profit: 0, remaining: purUsable(p)
+    };
+    out.push(b);
+    (byItem[p.itemId] = byItem[p.itemId] || []).push(b);
+  });
+  Object.keys(byItem).forEach(function(itemId){
+    var batches = byItem[itemId].slice().sort(function(a, b){ return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
+    var sales = state.sales.filter(function(s){ return s.itemId === itemId; })
+      .slice().sort(function(a, b){ return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
+    var bi = 0;
+    sales.forEach(function(sl){
+      var need = toNum(sl.qty), price = toNum(sl.price);
+      while (need > 0.0001 && bi < batches.length){
+        var b = batches[bi];
+        if (b.remaining <= 0.0001){ bi++; continue; }
+        var take = Math.min(need, b.remaining);
+        b.soldQty += take; b.remaining -= take;
+        b.revenue += take * price;
+        b.cost += take * b.unit;
+        need -= take;
+        if (b.remaining <= 0.0001) bi++;
+      }
+    });
+  });
+  out.forEach(function(b){
+    b.profit = round2(b.revenue - b.cost);
+    b.revenue = round2(b.revenue); b.cost = round2(b.cost);
+    b.soldQty = round2(b.soldQty); b.remaining = round2(b.remaining);
+  });
+  return out.sort(function(a, b){ return a.date < b.date ? 1 : a.date > b.date ? -1 : 0; });
+}
+
+/* ---------- مقارنة نفس الشهر بالسنة اللي فاتت ---------- */
+function monthAgg(state){
+  var m = {};
+  state.sales.forEach(function(sl){
+    var k = monthKey(sl.date), c = saleCalc(state, sl);
+    if (!m[k]) m[k] = { sales: 0, margin: 0, count: 0 };
+    m[k].sales += c.revenue; m[k].margin += c.margin; m[k].count++;
+  });
+  return m;
+}
+function seasonCompare(state, todayISO){
+  var agg = monthAgg(state);
+  return lastMonths(12, todayISO).map(function(ym){
+    var py = (parseInt(ym.slice(0, 4), 10) - 1) + ym.slice(4);
+    var cur = agg[ym] || { sales: 0, margin: 0, count: 0 };
+    var prev = agg[py] || { sales: 0, margin: 0, count: 0 };
+    return {
+      ym: ym, prevYm: py,
+      sales: round2(cur.sales), margin: round2(cur.margin), count: cur.count,
+      prevSales: round2(prev.sales), prevMargin: round2(prev.margin), prevCount: prev.count,
+      salesDiff: round2(cur.sales - prev.sales), marginDiff: round2(cur.margin - prev.margin)
+    };
+  }).reverse();
+}
+
+/* ---------- ترتيب العملاء بالربح ---------- */
+function customerRanking(state, todayISO){
+  return state.customers.map(function(c){
+    var qty = 0, margin = 0, rev = 0, cnt = 0;
+    state.sales.forEach(function(sl){
+      if (sl.customerId !== c.id) return;
+      var cc = saleCalc(state, sl);
+      qty += toNum(sl.qty); margin += cc.margin; rev += cc.revenue; cnt++;
+    });
+    var ps = partySummary(state, c.id, 'customer', todayISO);
+    return { id: c.id, name: c.name, sales: round2(rev), margin: round2(margin), qty: round2(qty), balance: ps.balance, count: cnt };
+  }).sort(function(a, b){ return b.margin - a.margin; });
+}
+
+/* ---------- تنبيهات من أرقامه ---------- */
+function insights(state, todayISO){
+  var out = [];
+  var rank = customerRanking(state, todayISO);
+  var totalRev = 0;
+  rank.forEach(function(r){ totalRev += r.sales; });
+  if (totalRev > 0){
+    var topC = rank.slice().sort(function(a, b){ return b.sales - a.sales; })[0];
+    var shareC = (topC.sales / totalRev) * 100;
+    if (shareC >= 40) out.push({ level: shareC >= 60 ? 'neg' : 'warn', t: 'اعتمادك على عميل واحد كبير: ' + esc(topC.name) + ' = ' + fmt(shareC) + '% من مبيعاتك.', a: 'tab', tab: 'ranking' });
+  }
+  var buyBySup = {}, totalBuy = 0;
+  state.purchases.forEach(function(p){ buyBySup[p.supplierId] = (buyBySup[p.supplierId] || 0) + purGoods(p); });
+  for (var k in buyBySup) totalBuy += buyBySup[k];
+  if (totalBuy > 0){
+    var bestS = Object.keys(buyBySup).sort(function(a, b){ return buyBySup[b] - buyBySup[a]; })[0];
+    var shareS = (buyBySup[bestS] / totalBuy) * 100;
+    if (shareS >= 60) out.push({ level: 'warn', t: 'اعتمادك على مورد واحد: ' + esc(supplierName(bestS)) + ' = ' + fmt(shareS) + '% من مشترياتك.', a: 'tab', tab: 'suppliers' });
+  }
+  stockRows(state).forEach(function(r){
+    if (r.left <= 0.005) return;
+    var last = null;
+    state.sales.forEach(function(sl){ if (sl.itemId === r.id && (!last || sl.date > last)) last = sl.date; });
+    var days = last ? dayDiff(last, todayISO) : null;
+    if (days === null) out.push({ level: 'warn', t: 'مخزون واقف: ' + esc(r.name) + ' فيه ' + fmt(r.left) + ' شيكارة ومتباعش ولا مرة.', a: 'tab', tab: 'stock' });
+    else if (days > 60) out.push({ level: 'warn', t: 'مخزون واقف: ' + esc(r.name) + ' فيه ' + fmt(r.left) + ' شيكارة وآخر بيع من ' + days + ' يوم.', a: 'tab', tab: 'stock' });
+  });
+  var series = monthlySeries(state, 6, todayISO).filter(function(m){ return m.count > 0; });
+  if (series.length >= 3){
+    var recent = series.slice(-1)[0], before = series.slice(0, -1);
+    var bSales = 0, bMargin = 0;
+    before.forEach(function(m){ bSales += m.revenue; bMargin += m.margin; });
+    var prevPct = bSales > 0 ? (bMargin / bSales) * 100 : 0;
+    var nowPct = recent.revenue > 0 ? (recent.margin / recent.revenue) * 100 : 0;
+    if (bSales > 0 && recent.revenue > 0 && (prevPct - nowPct) >= 3)
+      out.push({ level: 'warn', t: 'هامشك بينزل: ' + monthLabel(recent.ym) + ' ' + fmt(nowPct) + '% مقابل ' + fmt(prevPct) + '% في الشهور اللي قبله.', a: 'tab', tab: 'seasons' });
+  }
+  var bad = batchProfits(state).filter(function(b){ return b.soldQty > 0 && b.profit < -0.5; });
+  if (bad.length) out.push({ level: 'neg', t: arPlural(bad.length, 'شحنة', 'شحنتين', 'شحنات') + ' بتبيع بأقل من تكلفتها الحقيقية (خسارة ' + pf(Math.abs(bad.reduce(function(a, b){ return a + b.profit; }, 0))) + ' ج.م).', a: 'tab', tab: 'batches' });
+  var worst = null;
+  state.customers.forEach(function(c){
+    var ps = partySummary(state, c.id, 'customer', todayISO);
+    var late = ps.buckets.b60 + ps.buckets.b90;
+    if (late > 0 && (!worst || late > worst.amt)) worst = { name: c.name, amt: late };
+  });
+  if (worst) out.push({ level: 'warn', t: 'أكبر مديونية قديمة: ' + esc(worst.name) + ' عليه ' + fmt(worst.amt) + ' ج.م متأخرة أكتر من ٦٠ يوم.', a: 'tab', tab: 'customers' });
+  return out;
+}
+
+/* ---------- تقرير التقدم الأسبوعي ---------- */
+function isoMinus(iso, days){
+  var d = new Date(String(iso).slice(0, 10) + 'T00:00:00');
+  d.setDate(d.getDate() - days);
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+function reportData(state, todayISO){
+  var start = isoMinus(todayISO, 6);
+  var mk = monthKey(todayISO);
+  var wSales = 0, wMargin = 0, wQty = 0, wCount = 0, moved = {};
+  state.sales.forEach(function(sl){
+    var d = String(sl.date).slice(0, 10);
+    if (d >= start && d <= todayISO){
+      var c = saleCalc(state, sl);
+      wSales += c.revenue; wMargin += c.margin; wQty += toNum(sl.qty); wCount++;
+      moved[sl.itemId] = true;
+    }
+  });
+  state.purchases.forEach(function(pp){
+    var d = String(pp.date).slice(0, 10);
+    if (d >= start && d <= todayISO) moved[pp.itemId] = true;
+  });
+  var newCust = 0;
+  state.customers.forEach(function(c){
+    var first = null;
+    state.sales.forEach(function(sl){ if (sl.customerId === c.id && (!first || sl.date < first)) first = sl.date; });
+    if (first && String(first).slice(0, 10) >= start) newCust++;
+  });
+  var goal = (state.goals && state.goals[mk]) || {};
+  var mSales = 0, mMargin = 0;
+  state.sales.forEach(function(sl){
+    if (monthKey(sl.date) !== mk) return;
+    var c = saleCalc(state, sl);
+    mSales += c.revenue; mMargin += c.margin;
+  });
+  var yr = String(todayISO).slice(0, 4);
+  var yGoalSales = 0, yGoalMargin = 0, ySales = 0, yMargin = 0;
+  Object.keys(state.goals || {}).forEach(function(k){
+    if (String(k).slice(0, 4) !== yr) return;
+    yGoalSales += toNum(state.goals[k].sales);
+    yGoalMargin += toNum(state.goals[k].margin);
+  });
+  state.sales.forEach(function(sl){
+    if (String(sl.date).slice(0, 4) !== yr) return;
+    var c = saleCalc(state, sl);
+    ySales += c.revenue; yMargin += c.margin;
+  });
+  var day = parseInt(String(todayISO).slice(8, 10), 10);
+  var dim = new Date(parseInt(yr, 10), parseInt(String(todayISO).slice(5, 7), 10), 0).getDate();
+  var monthPace = day / dim;
+  return {
+    weekStart: start, weekEnd: todayISO,
+    wSales: round2(wSales), wMargin: round2(wMargin), wQty: round2(wQty), wCount: wCount,
+    wMarginPct: wSales > 0 ? round2((wMargin / wSales) * 100) : 0,
+    newCust: newCust, movedItems: Object.keys(moved).length, totalItems: state.items.length,
+    monthGoalSales: toNum(goal.sales), monthGoalMargin: toNum(goal.margin),
+    monthSales: round2(mSales), monthMargin: round2(mMargin),
+    monthPct: toNum(goal.sales) > 0 ? round2((mSales / toNum(goal.sales)) * 100) : null,
+    monthPacePct: round2(monthPace * 100),
+    monthProjected: day > 0 ? round2((mSales / day) * dim) : 0,
+    daysLeft: dim - day,
+    yearGoalSales: round2(yGoalSales), yearGoalMargin: round2(yGoalMargin),
+    yearSales: round2(ySales), yearMargin: round2(yMargin),
+    yearPct: yGoalSales > 0 ? round2((ySales / yGoalSales) * 100) : null,
+    yearMarginPct: yGoalMargin > 0 ? round2((yMargin / yGoalMargin) * 100) : null
+  };
+}
+
 /* ================= CORE END ================= */
 
 /* ================= الحالة والتخزين ================= */
@@ -601,7 +815,7 @@ function normalize(o){
   return {
     items: o.items || [], customers: o.customers || [], suppliers: o.suppliers || [],
     purchases: o.purchases || [], sales: o.sales || [], expenses: o.expenses || [],
-    goals: o.goals || {}, log: o.log || [], settings: o.settings || {}, meta: o.meta || {}
+    goals: o.goals || {}, log: o.log || [], settings: o.settings || {}, meta: o.meta || {}, priceLog: o.priceLog || []
   };
 }
 function loadState(){
@@ -719,6 +933,7 @@ function renderWarn(){
 }
 function render(keepScroll){
   document.getElementById('main').innerHTML = viewHTML();
+  if (ui.tab === 'calc') updateCalcBuy();
   renderTabs();
   renderWarn();
   if (!keepScroll) window.scrollTo(0, 0);
@@ -736,6 +951,12 @@ function viewHTML(){
     case 'goals': return viewGoals();
     case 'log': return viewLog();
     case 'more': return viewMore();
+    case 'calc': return viewCalc();
+    case 'batches': return viewBatches();
+    case 'seasons': return viewSeasons();
+    case 'ranking': return viewRanking();
+    case 'warnings': return viewWarnings();
+    case 'report': return viewReport();
     default: return viewDash();
   }
 }
@@ -1026,17 +1247,30 @@ function stockWithLedger(){
 }
 function viewStock(){
   var rows = stockWithLedger();
-  var value = 0, left = 0, below = 0;
+  var value = 0, left = 0, below = 0, stillCount = 0, stillValue = 0, marketValue = 0, marketKnown = 0;
+  var todayS = todayISO();
   rows.forEach(function(r){
     value += r.led.value; left += r.led.left;
     var min = toNum(r.item.minStock);
     if (min > 0 && r.led.left < min) below++;
+    if (r.led.left > 0.005){
+      var lastS = null;
+      state.sales.forEach(function(sl){ if (sl.itemId === r.item.id && (!lastS || sl.date > lastS)) lastS = sl.date; });
+      if (!lastS || dayDiff(lastS, todayS) > 60){ stillCount++; stillValue += r.led.value; }
+      var mp = toNum(r.item.marketPrice);
+      if (mp > 0){ marketValue += r.led.left * mp; marketKnown++; }
+    }
   });
   var pl = qtyParts(left);
   return '<div class="strip">' +
       '<div class="cell"><span class="k">قيمة المخزون</span><span class="v money">' + fmt(value) + '</span><span class="d">ج.م بالتكلفة</span></div>' +
       '<div class="cell"><span class="k">المتبقي كله</span><span class="v">' + pl.big + '</span><span class="d">' + pl.unit + '</span></div>' +
       '<div class="cell"><span class="k">تحت حد الطلب</span><span class="v">' + below + '</span><span class="d">من ' + rows.length + ' صنف</span></div>' +
+    '</div>' +
+    '<div class="card" style="margin-top:0"><div class="kv"><span class="k">متوسط تكلفة الشيكارة</span><span class="v">' + fmt(left > 0 ? value / left : 0) + ' ج.م</span></div>' +
+      '<div class="kv"><span class="k">أصناف من غير حركة ٦٠ يوم</span><span class="v">' + stillCount + '</span></div>' +
+      '<div class="kv"><span class="k">فلوس راكدة في المخزون</span><span class="v">' + fmt(stillValue) + ' ج.م</span></div>' +
+      '<div class="kv"><span class="k">قيمة بسعر السوق (تقديري، مش ربح)</span><span class="v">' + (marketKnown ? fmt(marketValue) + ' ج.م' : 'سجّل سعر السوق من شاشة الأسعار') + '</span></div>' +
     '</div>' +
     '<p class="tiny muted" style="margin:0 2px 10px">دوس على أي صنف تشوف حركته كلها بالترتيب والرصيد بعد كل حركة.</p>' +
     searchBox('دوّر باسم الصنف') +
@@ -1529,11 +1763,17 @@ function viewMore(){
     { tab: 'suppliers', title: 'الموردين', desc: arPlural(state.suppliers.length, 'مورد', 'موردين', 'موردين') + ' • اللي عليك' },
     { tab: 'expenses', title: 'المصروفات', desc: 'نقل، عمالة، إيجار، كهرباء' },
     { tab: 'goals', title: 'الأهداف والتطوير', desc: 'هدف الشهر والفعلي ونسبة الإنجاز' },
-    { tab: 'log', title: 'القرارات والملاحظات', desc: arPlural((state.log || []).length, 'مدخل', 'مدخلين', 'مداخل') + ' مسجل' }
+    { tab: 'log', title: 'القرارات والملاحظات', desc: arPlural((state.log || []).length, 'مدخل', 'مدخلين', 'مداخل') + ' مسجل' },
+    { tab: 'calc', title: 'حاسبة الشراء', desc: 'قبل ما تشتري: أقل سعر تبيع بيه' },
+    { tab: 'batches', title: 'ربح الشحنات', desc: 'كل شحنة كسبت ولا خسرت' },
+    { tab: 'seasons', title: 'مقارنة الموسم', desc: 'الشهر ده مقابل نفس الشهر السنة اللي فاتت' },
+    { tab: 'ranking', title: 'ترتيب العملاء', desc: 'مين أكبر عميل بالربح مش بالحجم بس' },
+    { tab: 'warnings', title: 'التنبيهات', desc: 'اللي محتاج انتباهك في أرقامك' },
+    { tab: 'report', title: 'تقرير التقدم', desc: 'الأسبوع والشهر والسنة بنسب مئوية' }
   ];
   return '<div class="list">' + rows.map(function(r){
     return '<button class="row" data-action="tab" data-tab="' + r.tab + '">' +
-      '<span class="l1"><span class="title"><svg class="row-ico" viewBox="0 0 24 24" aria-hidden="true">' + ICONS[r.tab] + '</svg>' + esc(r.title) + '</span><span class="chev">‹</span></span>' +
+      '<span class="l1"><span class="title"><svg class="row-ico" viewBox="0 0 24 24" aria-hidden="true">' + (ICONS[r.tab] || ICONS.items) + '</svg>' + esc(r.title) + '</span><span class="chev">‹</span></span>' +
       '<span class="l2">' + esc(r.desc) + '</span></button>';
   }).join('') + '</div>' +
   '<div class="card" style="margin-top:14px"><h3>النسخة الاحتياطية</h3>' +
@@ -1629,7 +1869,7 @@ function openItemPrices(itemId){
     '<div class="kv"><span class="k">آخر سعر شراء</span><span class="v">' + (st.lastBuy ? fmt(st.lastBuy.price) + ' • ' + dmy(st.lastBuy.date) : '—') + '</span></div>' +
     '<div class="kv"><span class="k">آخر سعر بيع</span><span class="v">' + (st.lastSell ? fmt(st.lastSell.price) + ' • ' + dmy(st.lastSell.date) : '—') + '</span></div>' +
     '<div class="kv"><span class="k">سعر السوق</span><span class="v">' + (market > 0 ? fmt(market) : 'مش محدد') + '</span></div>' +
-    '</div>' +
+    '</div>' + marketCardHTML(itemId) +
     '<div class="card" style="box-shadow:none;border:1px solid var(--line);margin-top:10px"><h3 style="font-size:13px">تطور السعر</h3>' + (priceSpark(st.buys, st.sells) || '<p class="small muted">محتاج عمليتين على الأقل عشان يترسم.</p>') + '</div>' +
     '<div class="card" style="box-shadow:none;border:1px solid var(--line)"><h3 style="font-size:13px">حاسبة سعر البيع</h3>' +
       '<div class="two">' +
@@ -1648,12 +1888,76 @@ function openItemPrices(itemId){
   openSheet(it.name, html);
   updateCalc();
 }
+/* ---------- سجل سعر السوق ---------- */
+function lineSVG(points){
+  if (!points || points.length < 2) return '';
+  var w = 300, h = 80;
+  var min = Math.min.apply(null, points), max = Math.max.apply(null, points);
+  var span = (max - min) || 1;
+  var step = w / (points.length - 1);
+  var d = points.map(function(v, i){
+    var x = i * step, y = h - ((v - min) / span) * (h - 6) - 3;
+    return (i ? 'L' : 'M') + round2(x) + ' ' + round2(y);
+  }).join(' ');
+  return '<svg viewBox="0 0 ' + w + ' ' + h + '" style="width:100%;height:80px" aria-hidden="true">' +
+    '<path d="' + d + '" fill="none" stroke="#0f766e" stroke-width="2" stroke-linejoin="round"/></svg>';
+}
+function openMarketForm(itemId){
+  var it = itemObj(itemId);
+  if (!it) return;
+  openSheet('سعر السوق • ' + it.name,
+    '<form id="formMarket" data-id="' + itemId + '">' +
+      '<p class="small muted" style="margin-bottom:12px">سجّل سعر الشيكارة في السوق. السعر مش بيغيّر تكلفتك — تكلفتك هي اللي دفعتها فعلاً — بس بيوريك السوق رايح فين مقارنة بتكلفتك.</p>' +
+      '<div class="field"><label>التاريخ</label><input type="date" name="date" value="' + todayISO() + '"></div>' +
+      '<div class="field"><label>سعر الشيكارة في السوق (ج.م)</label><input type="number" name="price" inputmode="decimal" step="any" min="0" value="' + (toNum(it.marketPrice) || '') + '"></div>' +
+      '<button class="btn btn-primary" type="submit">حفظ السعر</button>' +
+    '</form>');
+}
+function saveMarketForm(form){
+  var itemId = form.dataset.id;
+  var date = fv(form, 'date') || todayISO();
+  var price = toNum(fv(form, 'price'));
+  if (price <= 0){ toast('اكتب سعر السوق'); return; }
+  state.priceLog = state.priceLog || [];
+  var ex = state.priceLog.filter(function(r){ return r.itemId === itemId && String(r.date).slice(0, 10) === date; })[0];
+  if (ex) ex.price = price;
+  else state.priceLog.push({ id: uid('mp'), itemId: itemId, date: date, price: price });
+  var it = itemObj(itemId);
+  if (it) it.marketPrice = price;
+  save(); closeSheet(); render(true);
+  toast('اتحفظ سعر السوق');
+  setTimeout(function(){ openItemPrices(itemId); }, 220);
+}
+function marketRowsFor(itemId){
+  return (state.priceLog || []).filter(function(r){ return r.itemId === itemId; })
+    .slice().sort(function(a, b){ return String(a.date) < String(b.date) ? -1 : String(a.date) > String(b.date) ? 1 : 0; });
+}
 function updateCalc(){
   var cost = document.getElementById('calcCost'), mar = document.getElementById('calcMargin'), out = document.getElementById('calcOut');
   if (!cost || !mar || !out) return;
   var c = toNum(cost.value), m = toNum(mar.value);
   var price = c * (1 + m / 100);
   out.innerHTML = '<span>سعر البيع المقترح: <b>' + fmt(price) + '</b> ج.م</span><span>ربح الشيكارة: <b>' + pf(price - c) + '</b> ج.م</span>';
+}
+function marketCardHTML(itemId){
+  var rows = marketRowsFor(itemId);
+  var it = itemObj(itemId);
+  var cost = avgCostAt(state, itemId, todayISO()).avg;
+  var last = rows.length ? rows[rows.length - 1] : null;
+  var perSack = last ? toNum(last.price) - cost : null;
+  var h = '<div class="card" style="box-shadow:none;border:1px solid var(--line);margin-top:10px">' +
+    '<h3 style="font-size:13px">سعر السوق مقابل تكلفتك</h3>';
+  if (!rows.length){
+    h += '<p class="small muted" style="margin-bottom:10px">لسه مفيش سعر سوق مسجل للصنف ده. سجّل سعر النهاردة، وكل مرة تسجل هيتكون عندك خط بتشوف منه السوق رايح فين.</p>';
+  } else {
+    h += lineSVG(rows.slice(-12).map(function(r){ return toNum(r.price); })) +
+      '<div class="kv"><span class="k">آخر سعر سوق</span><span class="v">' + fmt(last.price) + ' • ' + dmy(last.date) + '</span></div>' +
+      '<div class="kv"><span class="k">تكلفتك الحقيقية للشيكارة</span><span class="v">' + fmt(cost) + '</span></div>' +
+      '<div class="kv"><span class="k">لو بعت النهاردة تكسب للشيكارة</span><span class="v">' + (perSack === null ? '—' : pf(perSack)) + '</span></div>' +
+      '<p class="tiny muted" style="margin-top:8px">ده مؤشر بس. الأرباح اللي في التطبيق بتيجي من البيوع اللي حصلت فعلاً، مش من سعر السوق.</p>';
+  }
+  h += '<button class="btn btn-ghost" data-action="marketForm" data-id="' + itemId + '">تسجيل سعر السوق</button></div>';
+  return h;
 }
 function listCustomerPrices(){
   var rows = filteredParties('customer');
@@ -2039,6 +2343,7 @@ document.addEventListener('click', function(e){
     case 'lockChange': openLockSet(true); break;
     case 'lockOff': openLockOff(); break;
     case 'itemPrices': openItemPrices(id); break;
+    case 'marketForm': openMarketForm(id); break;
     case 'stockItem': openStockItem(id); break;
     case 'customerPrices': openCustomerPrices(id); break;
     case 'newSale': openSale(null); break;
@@ -2140,6 +2445,7 @@ document.addEventListener('input', function(e){
     return;
   }
   if (e.target.id === 'calcCost' || e.target.id === 'calcMargin'){ updateCalc(); return; }
+  if (e.target.closest && e.target.closest('#formCalcBuy')){ updateCalcBuy(); return; }
   var form = e.target.closest('form');
   if (!form) return;
   if (form.id === 'formSale') updateSalePreview(form);
@@ -2171,6 +2477,7 @@ document.addEventListener('submit', function(e){
   else if (form.id === 'formLockSet') saveLockForm(form);
   else if (form.id === 'formLockOff') saveLockOffForm(form);
   else if (form.id === 'formStatement') saveStatementForm(form);
+  else if (form.id === 'formMarket') saveMarketForm(form);
 });
 function openMenu(){
   openSheet('خيارات', '' +
@@ -2307,6 +2614,190 @@ document.getElementById('lockPin').addEventListener('input', function(){
   var lk = lockGet();
   if (lk && this.value.length === lk.pin.length) submitLockPin();
 });
+
+/* ================= تقرير التقدم ================= */
+function barHTML(pct, cls){
+  var p = Math.max(0, Math.min(100, pct || 0));
+  return '<div style="background:#e8eeea;border-radius:8px;height:10px;overflow:hidden;margin:6px 0 4px">' +
+    '<div style="width:' + round2(p) + '%;height:100%;background:' + (cls === 'neg' ? '#b3261e' : '#0f766e') + '"></div></div>';
+}
+function viewReport(){
+  var r = reportData(state, todayISO());
+  if (!state.sales.length) return subHead('تقرير التقدم') + emptyBox('dash', 'مفيش مبيعات لسه. التقرير بيبدأ يبان أول ما تسجل بيع.');
+  var h = subHead('تقرير التقدم') +
+    '<p class="tiny muted" style="margin:0 2px 10px">تقرير بتفتحه وتقراه. التطبيق مش بيبعت إشعارات — كل حاجة على تليفونك، مفيش سيرفر.</p>' +
+    '<div class="card"><h3>الأسبوع (' + dmy(r.weekStart) + ' — ' + dmy(r.weekEnd) + ')</h3>' +
+      '<div class="stat-grid" style="margin-bottom:0">' +
+        stat('مبيعات الأسبوع', r.wSales, arPlural(r.wCount, 'صفقة', 'صفقتين', 'صفقات'), '') +
+        statRaw('ربح الأسبوع', pf(r.wMargin) + ' ج.م', 'من بيوع حصلت فعلاً', r.wMargin >= 0 ? 'pos' : 'neg') +
+        stat('هامش الأسبوع', r.wMarginPct, 'نسبة من المبيعات', '') +
+        stat('عملاء جداد', r.newCust, 'أول تعامل في الأسبوع ده', r.newCust > 0 ? 'pos' : '') +
+        stat('أصناف اتحركت', r.movedItems, 'من ' + r.totalItems + ' صنف', r.movedItems > 0 ? 'pos' : '') +
+        stat('كمية اتباعت', r.wQty, 'شيكارة', '') +
+      '</div></div>';
+
+  h += '<div class="card"><h3>الشهر ده</h3>';
+  if (r.monthGoalSales > 0){
+    h += '<div class="kv"><span class="k">المبيعات</span><span class="v">' + fmt(r.monthSales) + ' من ' + fmt(r.monthGoalSales) + '</span></div>' +
+      barHTML(r.monthPct) +
+      '<p class="small" style="margin:2px 0 10px">' + fmt(r.monthPct) + '% من هدف الشهر • المفروض تكون عند ' + fmt(r.monthPacePct) + '% النهاردة</p>' +
+      '<div class="kv"><span class="k">الربح</span><span class="v">' + pf(r.monthMargin) + ' من ' + pf(r.monthGoalMargin) + '</span></div>' +
+      (r.monthGoalMargin > 0 ? barHTML((r.monthMargin / r.monthGoalMargin) * 100) : '') +
+      '<p class="small muted" style="margin-top:8px">بنفس المعدل هتقفل الشهر على ' + fmt(r.monthProjected) + ' ج.م • فاضل ' + r.daysLeft + ' يوم</p>';
+  } else {
+    h += '<p class="small muted">مفيش هدف مسجل للشهر ده. حدده من «الأهداف والتطوير» عشان تشوف نسبة التقدم.</p>' +
+      '<div class="kv"><span class="k">مبيعات الشهر</span><span class="v">' + fmt(r.monthSales) + '</span></div>' +
+      '<div class="kv"><span class="k">ربح الشهر</span><span class="v">' + pf(r.monthMargin) + '</span></div>';
+  }
+  h += '</div>';
+
+  h += '<div class="card"><h3>السنة ' + String(todayISO()).slice(0, 4) + '</h3>';
+  if (r.yearGoalSales > 0){
+    h += '<div class="kv"><span class="k">المبيعات</span><span class="v">' + fmt(r.yearSales) + ' من ' + fmt(r.yearGoalSales) + '</span></div>' + barHTML(r.yearPct) +
+      '<p class="small" style="margin:2px 0 10px">' + fmt(r.yearPct) + '% من مجموع أهداف الشهور المسجلة</p>' +
+      '<div class="kv"><span class="k">الربح</span><span class="v">' + pf(r.yearMargin) + ' من ' + pf(r.yearGoalMargin) + '</span></div>' +
+      (r.yearGoalMargin > 0 ? barHTML(r.yearMarginPct) : '');
+  } else {
+    h += '<div class="kv"><span class="k">مبيعات السنة</span><span class="v">' + fmt(r.yearSales) + '</span></div>' +
+      '<div class="kv"><span class="k">ربح السنة</span><span class="v">' + pf(r.yearMargin) + '</span></div>' +
+      '<p class="small muted" style="margin-top:8px">حدد أهداف شهورك عشان تشوف نسبة التقدم للسنة.</p>';
+  }
+  h += '</div>' +
+    '<div class="btn-row"><button class="btn btn-ghost" data-action="tab" data-tab="goals">تعديل الأهداف</button>' +
+    '<button class="btn btn-ghost" data-action="tab" data-tab="warnings">التنبيهات</button></div>';
+  return h;
+}
+
+/* ================= حاسبة الشراء ================= */
+function viewCalc(){
+  return subHead('حاسبة الشراء') +
+    '<div class="card"><h3>قبل ما تشتري: أقل سعر تبيع بيه</h3>' +
+    '<form id="formCalcBuy">' +
+      '<div class="two">' +
+        '<div class="field"><label>الكمية (ألف شيكارة)</label><input type="number" name="qtyK" inputmode="decimal" step="any" min="0" placeholder="10"></div>' +
+        '<div class="field"><label>سعر الشراء (ج.م للألف)</label><input type="number" name="priceK" inputmode="decimal" step="any" min="0" placeholder="6800"></div>' +
+      '</div>' +
+      '<div class="two">' +
+        '<div class="field"><label>النقل (ج.م)</label><input type="number" name="transport" inputmode="decimal" step="any" min="0" placeholder="0"></div>' +
+        '<div class="field"><label>التخزين (ج.م)</label><input type="number" name="storage" inputmode="decimal" step="any" min="0" placeholder="0"></div>' +
+      '</div>' +
+      '<div class="two">' +
+        '<div class="field"><label>الهالك %</label><input type="number" name="wastePct" inputmode="decimal" step="any" min="0" placeholder="0"></div>' +
+        '<div class="field"><label>الربح المطلوب %</label><input type="number" name="marginPct" inputmode="decimal" step="any" min="0" placeholder="15"></div>' +
+      '</div>' +
+    '</form>' +
+    '<div class="preview" id="calcBuyPreview"></div>' +
+    '<p class="tiny muted" style="margin-top:10px">كل التكلفة (بضاعة + نقل + تخزين) بتتوزع على الكمية الصافية بعد الهالك، وبعدها بنضيف نسبة ربحك.</p>' +
+    '</div>';
+}
+function updateCalcBuy(){
+  var f = document.getElementById('formCalcBuy');
+  var box = document.getElementById('calcBuyPreview');
+  if (!f || !box) return;
+  var r = purchaseCalc({
+    qtyK: fv(f, 'qtyK'), priceK: fv(f, 'priceK'), transport: fv(f, 'transport'),
+    storage: fv(f, 'storage'), wastePct: fv(f, 'wastePct'), marginPct: fv(f, 'marginPct')
+  });
+  if (r.qty <= 0 || r.usable <= 0){
+    box.innerHTML = '<span class="muted">اكتب الكمية وسعر الشراء عشان يطلعلك السعر.</span>';
+    return;
+  }
+  box.innerHTML =
+    '<span>البضاعة: <b>' + fmt(r.goods) + '</b> ج.م</span>' +
+    (r.extra > 0 ? '<span>نقل وتخزين: <b>' + fmt(r.extra) + '</b> ج.م</span>' : '') +
+    '<span>إجمالي التكلفة: <b>' + fmt(r.landed) + '</b> ج.م</span>' +
+    (r.wasteQty > 0 ? '<span>الهالك: <b>' + fmt(r.wasteQty) + '</b> شيكارة • الصافي <b>' + fmt(r.usable) + '</b></span>' : '') +
+    '<span>تكلفة الشيكارة الحقيقية: <b>' + fmt(r.unit) + '</b> ج.م</span>' +
+    '<span>أقل سعر بيع للشيكارة: <b>' + fmt(r.minPrice) + '</b> ج.م</span>' +
+    '<span>أقل سعر للألف: <b>' + fmt(r.minPriceK) + '</b> ج.م</span>' +
+    '<span>ربح الشحنة المتوقع: <b>' + pf(r.profit) + '</b> ج.م</span>';
+}
+
+/* ================= ربح الشحنات ================= */
+function viewBatches(){
+  var rows = batchProfits(state);
+  if (!rows.length) return subHead('ربح الشحنات') + emptyBox('purchases', 'مفيش شحنات شراء لسه.');
+  var totalProfit = 0, soldTotal = 0, losing = 0;
+  rows.forEach(function(b){ totalProfit += b.profit; soldTotal += b.soldQty; if (b.soldQty > 0 && b.profit < -0.5) losing++; });
+  var h = subHead('ربح الشحنات') +
+    '<div class="strip">' +
+      '<div class="cell"><span class="k">ربح الشحنات</span><span class="v money">' + pf(totalProfit) + '</span><span class="d">ج.م على اللي اتباع</span></div>' +
+      '<div class="cell"><span class="k">اتباع من الشحنات</span><span class="v">' + qtyParts(soldTotal).big + '</span><span class="d">' + qtyParts(soldTotal).unit + '</span></div>' +
+      '<div class="cell"><span class="k">شحنات خسرانة</span><span class="v">' + losing + '</span><span class="d">من ' + rows.length + '</span></div>' +
+    '</div>' +
+    '<p class="tiny muted" style="margin:0 2px 10px">كل شحنة بتتحسب لوحدها (أول ما يجي أول ما يخرج). الربح = اللي اتباع منها فعلاً ناقص تكلفته الحقيقية، وبيزيد كل ما تبيع منها أكتر.</p>';
+  h += '<div class="list">' + rows.map(function(b){
+    var cls = b.soldQty <= 0 ? '' : (b.profit >= 0 ? 'pos' : 'neg');
+    return '<div class="row" style="cursor:default">' +
+      '<span class="l1"><span class="title">' + esc(itemName(b.itemId)) + '</span><span class="amt">' + (b.soldQty > 0 ? pf(b.profit) : '—') + '</span></span>' +
+      '<span class="l2">' + dmy(b.date) + ' • ' + esc(supplierName(b.supplierId)) + ' • ' + fmt(b.bought) + ' شيكارة بتكلفة ' + fmt(b.unit) + '</span>' +
+      '<span class="l3"><span class="badges" style="margin:0">' +
+        '<span class="badge">اتباع ' + fmt(b.soldQty) + '</span>' +
+        '<span class="badge">فاضل ' + fmt(b.remaining) + '</span>' +
+        (b.soldQty > 0 ? '<span class="badge ' + cls + '">' + (b.profit >= 0 ? 'كسبانة' : 'خسرانة') + '</span>' : '') +
+      '</span></span></div>';
+  }).join('') + '</div>';
+  return h;
+}
+
+/* ================= مقارنة الموسم ================= */
+function viewSeasons(){
+  var rows = seasonCompare(state, todayISO());
+  var any = rows.some(function(r){ return r.count > 0 || r.prevCount > 0; });
+  if (!any) return subHead('مقارنة الموسم') + emptyBox('dash', 'مفيش مبيعات لسه عشان نقارن.');
+  return subHead('مقارنة الموسم') +
+    '<p class="tiny muted" style="margin:0 2px 10px">كل شهر جانب نفس الشهر من السنة اللي فاتت. الفرق بالموجب يعني أحسن من السنة.</p>' +
+    '<div class="card" style="padding:8px 10px"><table class="mtable"><thead><tr><th>الشهر</th><th>مبيعات</th><th>السنة اللي فاتت</th><th>الفرق</th><th>هامش</th><th>هامش السنة</th></tr></thead><tbody>' +
+    rows.map(function(r){
+      if (!r.count && !r.prevCount) return '';
+      var cls = r.salesDiff > 0 ? 'pos' : r.salesDiff < 0 ? 'neg' : '';
+      return '<tr><td>' + monthLabel(r.ym) + '</td><td>' + fmt(r.sales) + '</td><td>' + fmt(r.prevSales) + '</td>' +
+        '<td class="' + cls + '">' + (r.salesDiff > 0 ? '+' : '') + fmt(r.salesDiff) + '</td>' +
+        '<td>' + pf(r.margin) + '</td><td>' + pf(r.prevMargin) + '</td></tr>';
+    }).join('') +
+    '</tbody></table></div>';
+}
+
+/* ================= ترتيب العملاء ================= */
+function viewRanking(){
+  var rows = customerRanking(state, todayISO()).filter(function(r){ return r.count > 0 || Math.abs(r.balance) > 0.5; });
+  if (!rows.length) return subHead('ترتيب العملاء') + emptyBox('customers', 'مفيش عملاء بتعاملات لسه.');
+  var totalRev = 0, totalMargin = 0;
+  rows.forEach(function(r){ totalRev += r.sales; totalMargin += r.margin; });
+  var h = subHead('ترتيب العملاء') +
+    '<div class="strip">' +
+      '<div class="cell"><span class="k">مبيعات العملاء</span><span class="v money">' + fmt(totalRev) + '</span><span class="d">ج.م</span></div>' +
+      '<div class="cell"><span class="k">الربح منهم</span><span class="v money">' + pf(totalMargin) + '</span><span class="d">ج.م</span></div>' +
+      '<div class="cell"><span class="k">عملاء بتعامل</span><span class="v">' + rows.length + '</span><span class="d">عميل</span></div>' +
+    '</div>' +
+    '<p class="tiny muted" style="margin:0 2px 10px">الترتيب بالربح مش بالحجم. عميل كبير بهامش صغير مش زي عميل أصغر بهامش أعلى.</p>';
+  h += '<div class="list">' + rows.map(function(r, i){
+    var share = totalRev > 0 ? (r.sales / totalRev) * 100 : 0;
+    return '<button class="row" data-action="partyDetail" data-kind="customer" data-id="' + r.id + '">' +
+      '<span class="l1"><span class="title">' + (i + 1) + '. ' + esc(r.name) + '</span><span class="amt">' + pf(r.margin) + '</span></span>' +
+      '<span class="l2">مبيعات ' + fmt(r.sales) + ' • ' + fmt(r.qty) + ' شيكارة • ' + r.count + ' صفقة</span>' +
+      '<span class="l3"><span class="badges" style="margin:0">' +
+        '<span class="badge">' + fmt(share) + '% من مبيعاتك</span>' +
+        (r.balance > 0.5 ? '<span class="badge neg">عليه ' + fmt(r.balance) + '</span>' : '<span class="badge pos">مسدد</span>') +
+      '</span></span></button>';
+  }).join('') + '</div>';
+  return h;
+}
+
+/* ================= التنبيهات ================= */
+function viewWarnings(){
+  var list = insights(state, todayISO());
+  var h = subHead('التنبيهات');
+  if (!list.length){
+    return h + '<div class="card"><h3>مفيش حاجة مقلقة</h3><p class="small muted">مفيش اعتماد على طرف واحد، ولا مخزون واقف، ولا شحنة بتتبيع بخسارة.</p></div>';
+  }
+  h += '<div class="list">' + list.map(function(w){
+    return '<button class="row" data-action="tab" data-tab="' + (w.tab || 'dash') + '">' +
+      '<span class="l1"><span class="title">' + (w.level === 'neg' ? '⚠️ ' : '• ') + w.t + '</span><span class="chev">‹</span></span>' +
+      '</button>';
+  }).join('') + '</div>';
+  return h;
+}
 
 /* ================= كشف حساب عميل ================= */
 function openStatementForm(cid){
