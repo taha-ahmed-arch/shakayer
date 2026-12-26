@@ -410,7 +410,7 @@ function dayDiff(fromISO, toISO){
 function monthKey(iso){ return String(iso || '').slice(0, 7); }
 
 function itemPurchases(state, itemId){
-  return state.purchases.filter(function(p){ return p.itemId === itemId; }).slice().sort(sortByDate);
+  return state.purchases.filter(function(p){ return purHasItem(p, itemId); }).slice().sort(sortByDate);
 }
 
 /* مصاريف الشحنة الإضافية (نقل، تنزيل، تحميل...) والهالك — جزء من التكلفة الحقيقية */
@@ -498,7 +498,34 @@ function changeUnitSel(form, oldUnit){
 /* الكمية بالوحدة الأساسية للمخزون */
 function recBaseQty(rec){ return toNum(rec && rec.qty) * recFactor(rec); }
 function purExtra(p){ return toNum(p && p.extra); }
-function purGoods(p){ return toNum(p.qty) * toNum(p.price); }
+/* سطور الشراء: السجلات القديمة سطر واحد */
+function purLines(p){
+  if (!p) return [];
+  if (p.lines && p.lines.length) return p.lines;
+  if (!p.itemId) return [];
+  return [{ itemId: p.itemId, qty: p.qty, price: p.price, unit: p.unit, factor: p.factor, wasteMode: p.wasteMode, wasteVal: p.wasteVal }];
+}
+function lineFactor(l){ var f = toNum(l && l.factor); return f > 0 ? f : 1; }
+function lineWasteQty(l){
+  var q = toNum(l && l.qty);
+  if (q <= 0) return 0;
+  var v = toNum(l && l.wasteVal);
+  if (v <= 0) return 0;
+  var w = (l.wasteMode === 'qty') ? v : q * v / 100;
+  return Math.min(Math.max(w, 0), q);
+}
+function purLineGoods(l){ return round2(toNum(l && l.qty) * toNum(l && l.price)); }
+function purLineBaseUsable(l){ return Math.max(toNum(l && l.qty) - lineWasteQty(l), 0) * lineFactor(l); }
+/* المصاريف بتتوزع على السطور بنسبة قيمتها */
+function purLineLanded(p, l){
+  var g = purGoods(p), ex = purExtra(p), lg = purLineGoods(l);
+  return round2(lg + (g > 0 ? ex * lg / g : 0));
+}
+function purLineUnitCost(p, l){
+  var u = purLineBaseUsable(l);
+  return u > 0 ? purLineLanded(p, l) / u : 0;
+}
+function purGoods(p){ return round2(purLines(p).reduce(function(a, l){ return a + purLineGoods(l); }, 0)); }
 /* إجمالي اللي اتصرف على الشحنة: البضاعة + المصاريف */
 function purLanded(p){ return purGoods(p) + purExtra(p); }
 /* كمية الهالك بالشيكارة: نسبة من الكمية أو كمية صريحة */
@@ -511,20 +538,22 @@ function purWasteQty(p){
   return Math.min(Math.max(w, 0), qty);
 }
 /* الكمية الصافية اللي فعلاً هتتباع بالوحدة الأساسية (بعد ما الهالك ينقصها) */
-function purUsable(p){ return Math.max(recBaseQty(p) - purWasteQty(p) * recFactor(p), 0); }
+function purUsable(p){ return round2(purLines(p).reduce(function(a, l){ return a + purLineBaseUsable(l); }, 0)); }
 /* تكلفة الشيكارة الحقيقية = إجمالي التكلفة ÷ الكمية الصافية */
 function purUnitCost(p){
   var u = purUsable(p);
   return u > 0 ? purLanded(p) / u : 0;
 }
+function purHasItem(p, itemId){ return purLines(p).some(function(l){ return l.itemId === itemId; }); }
+function purItemLines(p, itemId){ return purLines(p).filter(function(l){ return l.itemId === itemId; }); }
 
 /* متوسط التكلفة المرجّح للصنف من المشتريات لحد تاريخ معيّن (شامل اليوم نفسه) */
 function avgCostAt(state, itemId, date){
-  var all = itemPurchases(state, itemId);
+  var all = state.purchases.filter(function(p){ return purHasItem(p, itemId); }).slice().sort(sortByDate);
   var upto = all.filter(function(p){ return String(p.date).slice(0,10) <= String(date).slice(0,10); });
   var use = upto.length ? upto : all;
   var qty = 0, cost = 0;
-  use.forEach(function(p){ qty += purUsable(p); cost += purLanded(p); });
+  use.forEach(function(p){ purItemLines(p, itemId).forEach(function(l){ qty += purLineBaseUsable(l); cost += purLineLanded(p, l); }); });
   return {
     avg: qty > 0 ? cost / qty : 0,
     qty: qty,
@@ -738,9 +767,7 @@ function stockRows(state){
   return state.items.map(function(it){
     var bought = 0, sold = 0, cost = 0;
     state.purchases.forEach(function(p){
-      if (p.itemId !== it.id) return;
-      bought += purUsable(p);
-      cost += purLanded(p);
+      purItemLines(p, it.id).forEach(function(l){ bought += purLineBaseUsable(l); cost += purLineLanded(p, l); });
     });
     state.sales.forEach(function(s){ saleLines(s).forEach(function(l){ if (l.itemId === it.id) sold += lineBaseQty(l); }); });
     var avg = bought > 0 ? cost / bought : 0;
@@ -756,8 +783,9 @@ function stockRows(state){
 function stockLedger(state, itemId){
   var events = [];
   state.purchases.forEach(function(p, i){
-    if (p.itemId !== itemId) return;
-    events.push({ kind: 'buy', date: String(p.date).slice(0,10), seq: i, id: p.id, party: p.supplierId, qty: purUsable(p), price: purUnitCost(p), extra: 0, waste: 0, unit: purUnitCost(p) });
+    purItemLines(p, itemId).forEach(function(l){
+      events.push({ kind: 'buy', date: String(p.date).slice(0,10), seq: i, id: p.id, party: p.supplierId, qty: purLineBaseUsable(l), price: purLineUnitCost(p, l), extra: 0, waste: 0, unit: purLineUnitCost(p, l), ownQty: toNum(l.qty), ownUnit: recUnit(l, 'buy') });
+    });
   });
   state.sales.forEach(function(s, i){
     saleItemLines(s, itemId).forEach(function(l){
@@ -816,13 +844,17 @@ function purchaseCalc(o){
 function batchProfits(state){
   var out = [], byItem = {};
   state.purchases.forEach(function(p){
-    var b = {
-      id: p.id, date: String(p.date).slice(0, 10), itemId: p.itemId, supplierId: p.supplierId,
-      bought: purUsable(p), unit: purUnitCost(p), landed: purLanded(p),
-      soldQty: 0, revenue: 0, cost: 0, profit: 0, remaining: purUsable(p)
-    };
-    out.push(b);
-    (byItem[p.itemId] = byItem[p.itemId] || []).push(b);
+    purLines(p).forEach(function(l, li){
+      if (!l.itemId) return;
+      var usable = purLineBaseUsable(l);
+      var b = {
+        id: p.id, line: li, date: String(p.date).slice(0, 10), itemId: l.itemId, supplierId: p.supplierId,
+        bought: usable, unit: purLineUnitCost(p, l), landed: purLineLanded(p, l), linesInPurchase: purLines(p).length,
+        soldQty: 0, revenue: 0, cost: 0, profit: 0, remaining: usable
+      };
+      out.push(b);
+      (byItem[l.itemId] = byItem[l.itemId] || []).push(b);
+    });
   });
   Object.keys(byItem).forEach(function(itemId){
     var batches = byItem[itemId].slice().sort(function(a, b){ return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
@@ -830,8 +862,10 @@ function batchProfits(state){
       .slice().sort(function(a, b){ return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
     var bi = 0;
     sales.forEach(function(sl){
-      var q = recBaseQty(sl);
-      var need = q, price = q > 0 ? saleNet(sl) / q : toNum(sl.price);
+      var q = 0, lineRev = 0;
+      saleItemLines(sl, itemId).forEach(function(l){ q += lineBaseQty(l); lineRev += toNum(l.qty) * toNum(l.price); });
+      if (q <= 0) return;
+      var need = q, price = lineRev / q;
       while (need > 0.0001 && bi < batches.length){
         var b = batches[bi];
         if (b.remaining <= 0.0001){ bi++; continue; }
@@ -1528,13 +1562,15 @@ function listPurchases(){
     var total = purGoods(p), paid = toNum(p.paid), rest = total - paid, extra = purExtra(p);
     var payBadge = rest <= 0.5 ? '<span class="badge pos">مسدد</span>' : paid > 0 ? '<span class="badge warn">متبقي ' + fmt(rest) + '</span>' : '<span class="badge neg">غير مسدد</span>';
     var extraBadge = extra > 0 ? '<span class="badge">+ مصاريف ' + fmt(extra) + '</span>' : '';
-    var waste = purWasteQty(p);
-    var wasteBadge = waste > 0 ? '<span class="badge warn">هالك ' + fmt(waste) + '</span>' : '';
+    var lines = purLines(p);
+    var wasteAny = lines.some(function(l){ return lineWasteQty(l) > 0; });
+    var wasteBadge = wasteAny ? '<span class="badge warn">في هالك</span>' : '';
+    var linesTxt = lines.map(function(l){ return fmt(l.qty) + ' ' + esc(recUnit(l, 'buy')) + ' ' + esc(l.itemId ? itemName(l.itemId) : '') + ' × ' + fmt(l.price); }).join(' • ');
+    var unitTxt = lines.length === 1 ? (itemBaseUnit(itemObj(lines[0].itemId)) + ' ' + fmt(purLineUnitCost(p, lines[0]))) : (lines.length + ' أصناف');
     return '<button class="row" data-action="editPurchase" data-id="' + p.id + '">' +
       '<span class="l1"><span class="title">' + esc(supplierName(p.supplierId)) + '</span><span class="amt">' + fmt(total) + '</span></span>' +
-      '<span class="l2">' + esc(itemName(p.itemId)) + ' • ' + fmt(p.qty) + ' ' + esc(recUnit(p, 'buy')) + ' × ' + fmt(p.price) + ' • ' + dmy(p.date) +
-        (waste > 0 ? ' • صافي ' + fmt(purUsable(p)) + ' ' + esc(itemBaseUnit(itemObj(p.itemId))) : '') +
-        ((extra > 0 || waste > 0) ? ' • تكلفة ' + esc(itemBaseUnit(itemObj(p.itemId))) + ' ' + fmt(purUnitCost(p)) : '') + '</span>' +
+      '<span class="l2">' + linesTxt + ' • ' + dmy(p.date) +
+        ((extra > 0 || wasteAny) ? ' • تكلفة ' + esc(unitTxt) : '') + '</span>' +
       '<span class="l3"><span class="badges" style="margin:0">' + payBadge + extraBadge + wasteBadge + '</span></span>' +
       '</button>';
   }).join('');
@@ -1939,31 +1975,76 @@ function saveSaleForm(form){
 }
 
 /* ---------- شراء ---------- */
+var purDraft = null;
+function purDraftLine(l){
+  var it = itemObj(l.itemId);
+  return { itemId: l.itemId || '', unit: l.unit || itemUnit(it, 'buy'), qty: l.qty === undefined ? '' : l.qty, price: l.price === undefined ? '' : l.price,
+    wasteMode: l.wasteMode === 'qty' ? 'qty' : 'pct', wasteVal: l.wasteVal === undefined ? '' : l.wasteVal };
+}
+function purLinesHTML(){
+  return (purDraft || []).map(function(l, i){
+    var it = itemObj(l.itemId);
+    var u = l.unit || itemUnit(it, 'buy');
+    return '<div class="line-card" data-line="' + i + '">' +
+      '<div class="line-head"><span class="badge">سطر ' + (i + 1) + '</span>' +
+        (purDraft.length > 1 ? '<button type="button" class="line-del" data-action="purLineDel" data-i="' + i + '">حذف</button>' : '') + '</div>' +
+      selectHTML('pl_item_' + i, state.items.map(function(x){ return { id: x.id, label: x.name }; }), l.itemId || (state.items.length ? state.items[0].id : '__new')) +
+      '<div class="line-grid">' +
+        '<div class="field"><label>الكمية (' + esc(u) + ')</label><input type="number" name="pl_qty_' + i + '" inputmode="decimal" step="any" min="0" value="' + esc(String(l.qty)) + '" placeholder="0"></div>' +
+        '<div class="field"><label>سعر ' + esc(u) + '</label><input type="number" name="pl_price_' + i + '" inputmode="decimal" step="any" min="0" value="' + esc(String(l.price)) + '" placeholder="0"></div>' +
+        '<div class="field unit-cell"><label>الوحدة</label>' + unitSelectHTML(it, 'buy', u).replace('name="unit"', 'name="pl_unit_' + i + '"') + '</div>' +
+      '</div>' +
+      '<div class="line-grid" style="margin-top:6px">' +
+        '<div class="field"><label>هالك السطر</label><select name="pl_wmode_' + i + '">' +
+          '<option value="pct"' + (l.wasteMode === 'qty' ? '' : ' selected') + '>نسبة %</option>' +
+          '<option value="qty"' + (l.wasteMode === 'qty' ? ' selected' : '') + '>كمية (' + esc(u) + ')</option>' +
+        '</select></div>' +
+        '<div class="field"><label>قيمة الهالك</label><input type="number" name="pl_wval_' + i + '" inputmode="decimal" step="any" min="0" value="' + esc(String(l.wasteVal)) + '" placeholder="0"></div>' +
+      '</div></div>';
+  }).join('') + '<button type="button" class="btn btn-ghost" data-action="purLineAdd">+ صنف تاني في نفس الشحنة</button>';
+}
+function purFormLines(form){
+  var out = [];
+  (purDraft || []).forEach(function(l, i){
+    var itemId = fv(form, 'pl_item_' + i);
+    var it = itemObj(itemId);
+    var uSel = form.querySelector('[name=pl_unit_' + i + ']');
+    var unit = (uSel && uSel.value) || l.unit || itemUnit(it, 'buy');
+    var f = unitChoiceFactor(it, unit); if (!(f > 0)) f = itemFactor(it, 'buy');
+    out.push({ i: i, itemId: itemId, qty: toNum(fv(form, 'pl_qty_' + i)), price: toNum(fv(form, 'pl_price_' + i)),
+      unit: unit, factor: f > 0 ? f : 1, wasteMode: fv(form, 'pl_wmode_' + i) === 'qty' ? 'qty' : 'pct', wasteVal: toNum(fv(form, 'pl_wval_' + i)) });
+  });
+  return out;
+}
+function refreshPurLinesBox(form, changedIdx){
+  if (!form) return;
+  var cur = purFormLines(form);
+  purDraft = cur.map(function(x){
+    var oldItem = (purDraft[x.i] || {}).itemId;
+    var keepUnit = (changedIdx === undefined || changedIdx !== x.i || oldItem === x.itemId) ? x.unit : itemUnit(itemObj(x.itemId), 'buy');
+    return purDraftLine({ itemId: x.itemId, unit: keepUnit, qty: fv(form, 'pl_qty_' + x.i), price: fv(form, 'pl_price_' + x.i), wasteMode: x.wasteMode, wasteVal: fv(form, 'pl_wval_' + x.i) });
+  });
+  if (!purDraft.length) purDraft = [purDraftLine({ itemId: (state.items[0] || {}).id })];
+  var box = document.getElementById('purLinesBox');
+  if (box) box.innerHTML = purLinesHTML();
+  updatePurchasePreview(form);
+}
 function openPurchase(p){
   var items = state.items, sups = state.suppliers;
-  var v = p || { date: todayISO(), itemId: items.length ? items[0].id : '__new', supplierId: sups.length ? sups[0].id : '__new', qty: '', price: '', paid: '', note: '' };
-  var itemSel = v.itemId || (items.length ? items[0].id : '__new');
+  var v = p || { date: todayISO(), supplierId: sups.length ? sups[0].id : '__new', paid: '', note: '' };
   var supSel = v.supplierId || (sups.length ? sups[0].id : '__new');
+  purDraft = (p ? purLines(p) : [{ itemId: items.length ? items[0].id : '__new' }]).map(purDraftLine);
+  if (!purDraft.length) purDraft = [purDraftLine({ itemId: items.length ? items[0].id : '__new' })];
   var html = '<form id="formPurchase" data-id="' + (p ? p.id : '') + '">' +
     '<div class="field"><label>التاريخ</label><input type="date" name="date" value="' + (v.date || todayISO()) + '"></div>' +
-    '<div class="field"><label>الصنف</label>' + selectHTML('itemId', items.map(function(i){ return { id: i.id, label: i.name }; }), itemSel, '➕ صنف جديد') + '</div>' +
-    newItemBlockHTML() +
     '<div class="field"><label>المورد</label>' + selectHTML('supplierId', sups.map(function(s){ return { id: s.id, label: s.name }; }), supSel, '➕ مورد جديد') + '</div>' +
     newPartyBlockHTML('supplier') +
-    '<div class="two">' +
-      '<div class="field"><label>الكمية (<span id="purQtyUnit">' + esc(itemUnit(itemObj(itemSel), 'buy')) + '</span>)</label><div class="unit-row"><input type="number" name="qty" inputmode="decimal" step="any" min="0" value="' + (p ? p.qty : '') + '" placeholder="0">' + unitSelectHTML(itemObj(itemSel), 'buy', p && p.unit) + '</div></div>' +
-      '<div class="field"><label>سعر ال<span id="purPriceUnit">' + esc(itemUnit(itemObj(itemSel), 'buy')) + '</span> (ج.م)</label><input type="number" name="price" inputmode="decimal" step="any" min="0" value="' + (p ? p.price : '') + '" placeholder="0"></div>' +
+    '<div class="card" style="margin:0 0 12px;padding:10px"><h3 style="margin:0 0 8px;font-size:14px">الأصناف</h3>' +
+      '<div id="purLinesBox">' + purLinesHTML() + '</div>' +
     '</div>' +
     '<div class="two">' +
       '<div class="field"><label>مصاريف إضافية (ج.م)</label><input type="number" name="extra" inputmode="decimal" step="any" min="0" value="' + (p ? (p.extra || '') : '') + '" placeholder="0"></div>' +
       '<div class="field"><label>نوع المصاريف</label><input type="text" name="extraNote" value="' + esc(p ? (p.extraNote || '') : '') + '" placeholder="نقل، تنزيل، تحميل"></div>' +
-    '</div>' +
-    '<div class="two">' +
-      '<div class="field"><label>الهالك</label><select name="wasteMode">' +
-        '<option value="pct"' + ((p && p.wasteMode === 'qty') ? '' : ' selected') + '>نسبة %</option>' +
-        '<option value="qty" id="purWasteOpt"' + ((p && p.wasteMode === 'qty') ? ' selected' : '') + '>كمية (' + esc(itemUnit(itemObj(itemSel), 'buy')) + ')</option>' +
-      '</select></div>' +
-      '<div class="field"><label>قيمة الهالك</label><input type="number" name="wasteVal" inputmode="decimal" step="any" min="0" value="' + (p && p.wasteVal ? p.wasteVal : '') + '" placeholder="0"></div>' +
     '</div>' +
     '<p class="tiny muted" style="margin:-6px 0 10px">المصاريف والهالك بيتحسبوا على تكلفة الشحنة. الهالك بينقص الكمية اللي في المخزون، فتكلفة الوحدة الحقيقية بتطلع على الصافي.</p>' +
     '<div class="preview" id="purchasePreview"></div>' +
@@ -1976,55 +2057,55 @@ function openPurchase(p){
   '</form>';
   openSheet(p ? 'تعديل شراء' : 'شراء جديد', html);
   var form = document.getElementById('formPurchase');
-  toggleBlock(form.querySelector('#newItemBlock'), itemSel === '__new');
   toggleBlock(form.querySelector('#newPartyBlock'), supSel === '__new');
-  syncUnitLabels(form);
   updatePurchasePreview(form);
 }
 function updatePurchasePreview(form){
   var box = form.querySelector('#purchasePreview');
   if (!box) return;
-  var qty = toNum(fv(form, 'qty')), price = toNum(fv(form, 'price')), extra = toNum(fv(form, 'extra'));
+  var extra = toNum(fv(form, 'extra'));
   var paid = toNum(fv(form, 'paid'));
-  var mode = fv(form, 'wasteMode') === 'qty' ? 'qty' : 'pct';
-  var wVal = toNum(fv(form, 'wasteVal'));
-  var goods = qty * price, landed = goods + extra;
-  var waste = qty > 0 ? Math.min(Math.max(mode === 'qty' ? wVal : qty * wVal / 100, 0), qty) : 0;
-  var usable = Math.max(qty - waste, 0);
-  var _itP = itemObj(fv(form, 'itemId'));
-  var _cu = fv(form, 'unit') || itemUnit(_itP, 'buy');
-  var _cf = unitChoiceFactor(_itP, _cu); if (!(_cf > 0)) _cf = 1;
-  var unit = usable > 0 ? landed / (usable * _cf) : 0;
+  var rows = purFormLines(form);
+  var goods = 0;
+  rows.forEach(function(l){ goods += l.qty * l.price; });
+  var landed = goods + extra;
   var html = '<span>البضاعة: <b>' + fmt(goods) + '</b> ج.م</span>';
   if (extra > 0) html += '<span>المصاريف: <b>' + fmt(extra) + '</b> ج.م</span>';
-  if (extra > 0 || waste > 0) html += '<span>إجمالي التكلفة: <b>' + fmt(landed) + '</b> ج.م</span>';
-  if (waste > 0){
-    var _pu = _cu;
-    var _bu = itemBaseUnit(_itP);
-    html += '<span>الهالك: <b>' + fmt(waste) + '</b> ' + esc(_pu) + ' (' + (qty > 0 ? fmt((waste / qty) * 100) : '0') + '%)</span>' +
-      '<span>الصافي للبيع: <b>' + fmt(usable * _cf) + '</b> ' + esc(_bu) + '</span>';
-  }
-  if (usable > 0) html += '<span>تكلفة ' + esc(itemBaseUnit(itemObj(fv(form, 'itemId')))) + ' الحقيقية: <b>' + fmt(unit) + '</b> ج.م</span>';
+  html += '<span>إجمالي التكلفة: <b>' + fmt(landed) + '</b> ج.م</span>';
+  if (rows.length > 1) html += '<span>' + rows.length + ' أصناف في نفس الشحنة</span>';
+  rows.forEach(function(l, idx){
+    if (!l.itemId || l.qty <= 0) return;
+    var it = itemObj(l.itemId);
+    var lg = l.qty * l.price;
+    var share = goods > 0 ? extra * lg / goods : 0;
+    var waste = lineWasteQty({ qty: l.qty, wasteMode: l.wasteMode, wasteVal: l.wasteVal });
+    var baseQty = Math.max(l.qty - waste, 0) * l.factor;
+    var perBase = baseQty > 0 ? (lg + share) / baseQty : 0;
+    html += '<span style="width:100%">' + (rows.length > 1 ? (idx + 1) + '. ' : '') + esc(it ? it.name : '') +
+      ' — بضاعة ' + fmt(lg) + ' + مصاريف ' + fmt(share) + ' = ' + fmt(lg + share) +
+      ' • الصافي ' + fmt(baseQty) + ' ' + esc(itemBaseUnit(it)) +
+      (baseQty > 0 ? ' • تكلفة ' + esc(itemBaseUnit(it)) + ' ' + fmt(perBase) : '') + '</span>';
+  });
   html += '<span>المتبقي للمورد: <b>' + fmt(Math.max(goods - paid, 0)) + '</b> ج.م</span>';
   box.innerHTML = html;
 }
 function savePurchaseForm(form){
   var date = fv(form, 'date') || todayISO();
-  var itemId = fv(form, 'itemId');
-  if (itemId === '__new'){ itemId = createItemInline(form); if (!itemId) return; }
   var supplierId = fv(form, 'supplierId');
   if (supplierId === '__new'){ supplierId = createPartyInline('supplier', form); if (!supplierId) return; }
-  if (!itemId){ toast('اختار الصنف'); return; }
   if (!supplierId){ toast('اختار المورد'); return; }
-  var qty = toNum(fv(form, 'qty')), price = toNum(fv(form, 'price'));
-  if (qty <= 0){ toast('الكمية لازم تكون أكبر من صفر'); return; }
-  if (price <= 0){ toast('اكتب سعر الشراء'); return; }
+  var raw = purFormLines(form);
+  if (!raw.length){ toast('مفيش صنف في الشحنة'); return; }
+  var lines = [];
+  for (var ri = 0; ri < raw.length; ri++){
+    var l = raw[ri];
+    if (!l.itemId || l.itemId === '__new'){ toast('اختار الصنف في السطر ' + (l.i + 1)); return; }
+    if (!(l.qty > 0)){ toast('الكمية لازم تكون أكبر من صفر في السطر ' + (l.i + 1)); return; }
+    if (!(l.price > 0)){ toast('اكتب سعر الشراء في السطر ' + (l.i + 1)); return; }
+    lines.push({ itemId: l.itemId, qty: l.qty, price: l.price, unit: l.unit, factor: l.factor, wasteMode: l.wasteMode, wasteVal: l.wasteVal });
+  }
   var editId = form.dataset.id;
-  var itPur = itemObj(itemId);
-  var chosenU = fv(form, 'unit') || itemUnit(itPur, 'buy');
-  var chosenF = unitChoiceFactor(itPur, chosenU); if (!(chosenF > 0)) chosenF = itemFactor(itPur, 'buy');
-  if (!(chosenF > 0)){ toast('الوحدة دي مش لها معامل تحويل. ظبط وحدات الصنف الأول.'); return; }
-  var rec = { id: editId || uid('pur'), date: date, itemId: itemId, supplierId: supplierId, qty: qty, price: price, paid: toNum(fv(form, 'paid')), note: (fv(form, 'note') || '').trim(), unit: chosenU, factor: chosenF, extra: toNum(fv(form, 'extra')), extraNote: (fv(form, 'extraNote') || '').trim(), dueDate: fv(form, 'dueDate') || '', wasteMode: (fv(form, 'wasteMode') === 'qty' ? 'qty' : 'pct'), wasteVal: toNum(fv(form, 'wasteVal')) };
+  var rec = { id: editId || uid('pur'), date: date, supplierId: supplierId, lines: lines, paid: toNum(fv(form, 'paid')), note: (fv(form, 'note') || '').trim(), extra: toNum(fv(form, 'extra')), extraNote: (fv(form, 'extraNote') || '').trim(), dueDate: fv(form, 'dueDate') || '' };
   if (editId){ var i = state.purchases.findIndex(function(p){ return p.id === editId; }); if (i >= 0) state.purchases[i] = rec; }
   else state.purchases.push(rec);
   save(); closeSheet(); render(true); toast('تم حفظ الشراء');
@@ -2898,6 +2979,31 @@ document.addEventListener('click', function(e){
       if (ta){ ta.focus(); ta.select(); toast('اتحدد، انسخه دلوقتي'); }
       break;
     }
+    case 'purLineAdd': {
+      var fpa = el.closest('form');
+      if (!fpa) break;
+      var curp = purFormLines(fpa);
+      purDraft = curp.map(function(x){ return purDraftLine({ itemId: x.itemId, unit: x.unit, qty: fv(fpa, 'pl_qty_' + x.i), price: fv(fpa, 'pl_price_' + x.i), wasteMode: x.wasteMode, wasteVal: fv(fpa, 'pl_wval_' + x.i) }); });
+      var lastP = purDraft.length ? purDraft[purDraft.length - 1].itemId : (state.items[0] || {}).id;
+      purDraft.push(purDraftLine({ itemId: lastP }));
+      var boxP = document.getElementById('purLinesBox');
+      if (boxP) boxP.innerHTML = purLinesHTML();
+      updatePurchasePreview(fpa);
+      break;
+    }
+    case 'purLineDel': {
+      var fpd = el.closest('form');
+      if (!fpd) break;
+      var idxp = parseInt(el.dataset.i, 10) || 0;
+      var curpd = purFormLines(fpd);
+      var keepp = curpd.map(function(x){ return purDraftLine({ itemId: x.itemId, unit: x.unit, qty: fv(fpd, 'pl_qty_' + x.i), price: fv(fpd, 'pl_price_' + x.i), wasteMode: x.wasteMode, wasteVal: fv(fpd, 'pl_wval_' + x.i) }); });
+      keepp.splice(idxp, 1);
+      purDraft = keepp.length ? keepp : [purDraftLine({ itemId: (state.items[0] || {}).id })];
+      var boxPD = document.getElementById('purLinesBox');
+      if (boxPD) boxPD.innerHTML = purLinesHTML();
+      updatePurchasePreview(fpd);
+      break;
+    }
     case 'saleLineAdd': {
       var fadd = el.closest('form');
       if (!fadd) break;
@@ -2929,6 +3035,8 @@ document.addEventListener('click', function(e){
       var tot = 0;
       if (f.id === 'formSale'){
         saleFormLines(f).forEach(function(x){ tot += x.qty * x.price; });
+      } else if (f.id === 'formPurchase'){
+        purFormLines(f).forEach(function(x){ tot += x.qty * x.price; });
       } else {
         tot = toNum(f.qty.value) * toNum(f.price.value);
       }
@@ -3063,6 +3171,11 @@ document.addEventListener('change', function(e){
   var el = e.target;
   if (el.name === 'itemId'){ syncUnitLabels(el.closest('form')); }
   if (el.name === 'unit'){ var _f = el.closest('form'); if (_f) changeUnitSel(_f, _f.dataset.unitPrev || ''); return; }
+  if (/^pl_(item|unit)_/.test(el.name || '')){
+    var _fp = el.closest('form');
+    if (_fp && _fp.id === 'formPurchase') refreshPurLinesBox(_fp, el.name.indexOf('pl_item_') === 0 ? parseInt(el.name.slice(8), 10) : undefined);
+    return;
+  }
   if (/^li_(item|unit)_/.test(el.name || '')){
     var _fs = el.closest('form');
     if (_fs && _fs.id === 'formSale') refreshSaleLinesBox(_fs, el.name.indexOf('li_item_') === 0 ? parseInt(el.name.slice(8), 10) : undefined);
@@ -3784,15 +3897,16 @@ function applyCalcBatch(id){
     if (box) box.innerHTML = '';
     return;
   }
-  var qty = toNum(p.qty);
+  var _l = purLines(p)[0] || {};
+  var qty = toNum(_l.qty);
   f.elements['qtyK'].value = round2(qty / 1000);
-  f.elements['priceK'].value = round2(toNum(p.price) * 1000);
+  f.elements['priceK'].value = round2(toNum(_l.price) * 1000);
   f.elements['transport'].value = round2(purExtra(p));
   f.elements['storage'].value = 0;
-  f.elements['wastePct'].value = qty > 0 ? round2((purWasteQty(p) / qty) * 100) : 0;
+  f.elements['wastePct'].value = qty > 0 ? round2((lineWasteQty(_l) / qty) * 100) : 0;
   if (!toNum(f.elements['marginPct'].value)) f.elements['marginPct'].value = 15;
   updateCalcBuy();
-  if (box) box.innerHTML = '<span>من الشحنة: <b>' + fmt(qty) + '</b> شيكارة • تكلفتها الحقيقية <b>' + fmt(purLanded(p)) + '</b> ج.م • <b>' + fmt(purUnitCost(p)) + '</b> ج.م للشيكارة</span>';
+  if (box) box.innerHTML = '<span>من الشحنة: <b>' + fmt(qty) + '</b> ' + esc(recUnit(_l, 'buy')) + ' • تكلفة السطر الحقيقية <b>' + fmt(purLineLanded(p, _l)) + '</b> ج.م • <b>' + fmt(purLineUnitCost(p, _l)) + '</b> ج.م لل' + esc(itemBaseUnit(itemObj(_l.itemId))) + '</span>';
 }
 function updateCalcBuy(){
   var f = document.getElementById('formCalcBuy');
@@ -3826,7 +3940,7 @@ function viewBatches(){
   var h = subHead('ربح الشحنات') +
     '<div class="strip">' +
       '<div class="cell"><span class="k">ربح الشحنات</span><span class="v money">' + pf(totalProfit) + '</span><span class="d">ج.م على اللي اتباع</span></div>' +
-      '<div class="cell"><span class="k">اتباع من الشحنات</span><span class="v">' + qtyParts(soldTotal).big + '</span><span class="d">' + qtyParts(soldTotal).unit + '</span></div>' +
+      '<div class="cell"><span class="k">اتباع من الشحنات</span><span class="v">' + qtyParts(soldTotal).big + '</span><span class="d">' + esc(unitMixLabel(rows.map(function(b){ return itemBaseUnit(itemObj(b.itemId)); }))) + '</span></div>' +
       '<div class="cell"><span class="k">شحنات خسرانة</span><span class="v">' + losing + '</span><span class="d">من ' + rows.length + '</span></div>' +
     '</div>' +
     '<p class="tiny muted" style="margin:0 2px 10px">كل شحنة بتتحسب لوحدها (أول ما يجي أول ما يخرج). الربح = اللي اتباع منها فعلاً ناقص تكلفته الحقيقية، وبيزيد كل ما تبيع منها أكتر.</p>';
@@ -3836,6 +3950,7 @@ function viewBatches(){
       '<span class="l1"><span class="title">' + esc(itemName(b.itemId)) + '</span><span class="amt">' + (b.soldQty > 0 ? pf(b.profit) : '—') + '</span></span>' +
       '<span class="l2">' + dmy(b.date) + ' • ' + esc(supplierName(b.supplierId)) + ' • ' + fmt(b.bought) + ' ' + esc(itemBaseUnit(itemObj(b.itemId))) + ' بتكلفة ' + fmt(b.unit) + '</span>' +
       '<span class="l3"><span class="badges" style="margin:0">' +
+        (b.linesInPurchase > 1 ? '<span class="badge">شحنة ' + b.linesInPurchase + ' أصناف</span>' : '') +
         '<span class="badge">اتباع ' + fmt(b.soldQty) + '</span>' +
         '<span class="badge">فاضل ' + fmt(b.remaining) + '</span>' +
         (b.soldQty > 0 ? '<span class="badge ' + cls + '">' + (b.profit >= 0 ? 'كسبانة' : 'خسرانة') + '</span>' : '') +
