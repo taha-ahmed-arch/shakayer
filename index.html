@@ -280,6 +280,7 @@ select{appearance:none;background-image:url("data:image/svg+xml;utf8,<svg xmlns=
 .stmt-note{font-size:11.5px;color:var(--muted);margin-top:14px;line-height:1.7}
 @font-face{font-family:'ArefRuqaa';src:url('aref-ruqaa-bold.woff2') format('woff2');font-weight:700;font-style:normal;font-display:swap}
 .inv-logo{width:230px;max-width:100%;height:auto;display:block;margin:0 0 8px}
+.inv-ref{margin-inline-start:8px;font-weight:700;letter-spacing:.5px}
 .unit-row{display:flex;gap:8px;align-items:center}
 .unit-row input{flex:1 1 auto;min-width:0}
 .unit-row .unit-sel{flex:0 0 96px;width:96px;padding-left:8px}
@@ -305,7 +306,12 @@ select{appearance:none;background-image:url("data:image/svg+xml;utf8,<svg xmlns=
   .app,.topbar,.tabbar,.lock,.backdrop,.sheet,.toast,.warn,.stmt-actions,.stmt-hint{display:none !important}
   #stmtView{position:static !important;inset:auto !important;overflow:visible !important;background:#fff !important}
   .stmt-paper{max-width:none;margin:0;padding:0;min-height:0}
-  .inv-wm{position:fixed !important;top:15% !important;left:15% !important;width:70% !important;height:70% !important;object-fit:contain !important;transform:none !important;z-index:0 !important}
+  .stmt-paper{position:static !important;display:block !important}
+  .inv-content{position:relative !important;z-index:1 !important}
+  .inv-wm{position:fixed !important;top:46% !important;left:50% !important;width:70% !important;height:auto !important;transform:translateX(-50%) !important;object-fit:contain !important;z-index:0 !important;opacity:var(--wm-op,.18) !important;page-break-inside:avoid !important;break-inside:avoid !important}
+  .stmt-paper.long .inv-wm{top:auto !important;bottom:8mm !important;width:46% !important}
+  .inv-no{display:none !important}
+  .inv-ref{margin-inline-start:0 !important}
   .stmt table{font-size:11px}
   .stmt th,.stmt td{padding:5px 4px}
 }
@@ -525,6 +531,29 @@ function avgCostAt(state, itemId, date){
 /* صفقة بيع: بند صنف أو بند حر (زي الشحن). الخصم بيتسجل لوحده على الصفقة ومش بيلمس سعر الوحدة. */
 var WM_DEFAULT = 'watermark-stamp.png';
 function wmSrc(){ return (state.settings && state.settings.watermarkImg) || WM_DEFAULT; }
+/* كود مرجعي للفاتورة وعرض السعر: عشوائي، من غير حروف أو أرقام ملتبسة، ومش بيدل على الترتيب */
+var REF_ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
+function refCodeTaken(code){
+  var all = (state.sales || []).concat(state.quotes || []);
+  for (var i = 0; i < all.length; i++){ if (all[i] && all[i].code === code) return true; }
+  return false;
+}
+function newRefCode(){
+  var c = window.crypto || window.msCrypto;
+  for (var tries = 0; tries < 40; tries++){
+    var out = '', buf = new Uint8Array(8);
+    if (c && c.getRandomValues) c.getRandomValues(buf); else for (var k = 0; k < 8; k++) buf[k] = Math.floor(Math.random() * 256);
+    for (var i = 0; i < 7; i++) out += REF_ALPHABET[buf[i] % REF_ALPHABET.length];
+    if (!refCodeTaken(out)) return out;
+  }
+  return 'R' + String(Date.now()).slice(-6);
+}
+function ensureRefCodes(){
+  var changed = false;
+  (state.sales || []).forEach(function(x){ if (x && !x.code){ x.code = newRefCode(); changed = true; } });
+  (state.quotes || []).forEach(function(q){ if (q && !q.code){ q.code = newRefCode(); changed = true; } });
+  if (changed) save();
+}
 function handleWmFile(el){
   var f = el.files && el.files[0];
   if (!f) return;
@@ -1393,7 +1422,7 @@ function filteredSales(){
   var rows = state.sales.slice().sort(function(a, b){ return a.date < b.date ? 1 : a.date > b.date ? -1 : 0; });
   if (!q) return rows;
   return rows.filter(function(s){
-    return (customerName(s.customerId) + ' ' + itemName(s.itemId) + ' ' + (s.note || '')).toLowerCase().indexOf(q) >= 0;
+    return (customerName(s.customerId) + ' ' + itemName(s.itemId) + ' ' + (s.note || '') + ' ' + (s.code || '')).toLowerCase().indexOf(q) >= 0;
   });
 }
 function salesSummaryHTML(){
@@ -1421,7 +1450,7 @@ function listSales(){
     return '<button class="row" data-action="editSale" data-id="' + s.id + '">' +
       '<span class="l1"><span class="title">' + esc(customerName(s.customerId)) + '</span><span class="amt">' + fmt(total) + '</span></span>' +
       '<span class="l2">' + esc(saleDesc(s)) + ' • ' + fmt(s.qty) + ' ' + esc(recUnit(s, 'sell')) + ' × ' + fmt(s.price) + (saleDisc(s) > 0 ? ' • خصم ' + fmt(saleDisc(s)) : '') + ' • ' + dmy(s.date) + '</span>' +
-      '<span class="l3"><span class="badges" style="margin:0">' + (saleIsFree(s) ? '<span class="badge">بند حر</span>' : mBadge) + payBadge + '</span></span>' +
+      '<span class="l3"><span class="badges" style="margin:0">' + (saleIsFree(s) ? '<span class="badge">بند حر</span>' : mBadge) + payBadge + (s.code ? '<span class="badge">مرجع ' + esc(s.code) + '</span>' : '') + '</span></span>' +
       '</button>';
   }).join('');
 }
@@ -1817,7 +1846,8 @@ function saveSaleForm(form){
   var rec = {
     id: editId || uid('sale'), date: date, itemId: itemId, customerId: customerId,
     qty: qty, price: price, paid: toNum(fv(form, 'paid')), note: (fv(form, 'note') || '').trim(),
-    unit: chosenU, factor: chosenF
+    unit: chosenU, factor: chosenF,
+    code: editId ? ((byId(state.sales, editId) || {}).code || newRefCode()) : newRefCode()
   };
   if (editId){
     var prev = byId(state.sales, editId);
@@ -2149,6 +2179,8 @@ function viewMore(){
       '<input type="text" id="companyNameInput" value="' + esc((state.settings && state.settings.companyName) || '') + '" placeholder="الأستاذ بلاست"></div>' +
     '<div class="field"><label>سطر تحت اللوجو (الاسم أو فيسبوك)</label>' +
       '<input type="text" id="invoiceFbInput" value="' + esc(((state.settings && state.settings.invoiceFb) === undefined || (state.settings && state.settings.invoiceFb) === null) ? 'أحمد طه عثمان' : ((state.settings && state.settings.invoiceFb) || '')) + '" placeholder="اسم أو رابط — سيبه فاضي لو مش عايزه"></div>' +
+    '<div class="field"><label>رقم أول فاتورة</label>' +
+      '<input type="number" id="invoiceStartInput" inputmode="numeric" min="1" step="1" value="' + esc(String((state.settings && state.settings.invoiceStart) || 1)) + '" placeholder="1"></div>' +
     '<div class="field"><label>علامة مائية خلف الفاتورة</label>' +
       '<select id="watermarkInput">' +
         '<option value="on"' + ((state.settings && state.settings.watermark) !== 'off' ? ' selected' : '') + '>مفعّلة</option>' +
@@ -2877,6 +2909,7 @@ document.addEventListener('input', function(e){
   if (e.target.id === 'companyNameInput'){ state.settings = state.settings || {}; state.settings.companyName = e.target.value.trim(); save(); toast('اتحفظ اسم الشركة'); return; }
   if (e.target.id === 'invoiceLogoInput'){ state.settings = state.settings || {}; state.settings.invoiceLogo = e.target.value; save(); toast('اتحفظ الشعار'); return; }
   if (e.target.id === 'watermarkInput'){ state.settings = state.settings || {}; state.settings.watermark = e.target.value; save(); toast('اتحفظت العلامة المائية'); return; }
+  if (e.target.id === 'invoiceStartInput'){ state.settings = state.settings || {}; var _v = Math.round(toNum(e.target.value)); state.settings.invoiceStart = _v > 0 ? _v : 1; save(); toast('اتحفظ رقم أول فاتورة'); return; }
   if (e.target.id === 'invoiceFbInput'){ state.settings = state.settings || {}; state.settings.invoiceFb = e.target.value.trim(); save(); toast('اتحفظ السطر'); return; }
   var form = e.target.closest('form');
   if (!form) return;
@@ -3290,7 +3323,7 @@ function saveQuote(){
   toast('اتحفظ عرض السعر ' + rec.no);
   setTimeout(function(){ showQuote(rec.id); }, 250);
 }
-function quoteHeaderHTML(title, sub){
+function quoteHeaderHTML(title, sub, noTxt, refTxt){
   var company = (state.settings && state.settings.companyName) || 'الأستاذ بلاست';
   var logoMode = (state.settings && state.settings.invoiceLogo) || 'green';
   var logo = logoMode === 'none' ? '' : (logoMode === 'black' ? LOGO_BLACK : LOGO_GREEN);
@@ -3299,7 +3332,7 @@ function quoteHeaderHTML(title, sub){
   return '<div class="stmt-head"><div>' +
     (logo ? '<img class="inv-logo" src="' + logo + '" alt="">' : '') +
     (line ? '<div class="inv-fb">' + esc(line) + '</div>' : '') +
-    '<h2>' + esc(company) + '</h2><div class="sub">' + esc(title) + '</div></div>' +
+    '<h2>' + esc(company) + '</h2><div class="sub">' + esc(title) + (noTxt ? ' <span class="inv-no">' + esc(noTxt) + '</span>' : '') + (refTxt ? ' <span class="inv-ref">' + esc(refTxt) + '</span>' : '') + '</div></div>' +
     '<div class="stmt-side">' + sub + '</div></div>';
 }
 function showQuote(id){
@@ -3318,14 +3351,15 @@ function showQuote(id){
   var wm = wmOn ? '<img class="inv-wm" src="' + wmSrc() + '" alt="">' : '';
   var who = q.customerId ? customerName(q.customerId) : (q.name || 'عميل');
   var valid = q.date ? isoPlus(q.date, q.validDays || 15) : '';
-  var html = '<div class="stmt-paper">' + wm + '<div class="inv-content">' +
+  var wmLongQ = ((q.lines || []).length > 8) ? ' long' : '';
+  var html = '<div class="stmt-paper' + wmLongQ + '">' + wm + '<div class="inv-content">' +
     '<div class="stmt-actions">' +
       '<button class="btn btn-primary" data-action="printStatement">حفظ PDF</button>' +
       '<button class="btn btn-ghost" data-action="quoteSend" data-id="' + q.id + '">إرسال</button>' +
       '<button class="btn btn-ghost" data-action="closeStatement">رجوع</button>' +
     '</div>' +
     '<p class="stmt-hint">زرار «حفظ PDF» بيفتح نافذة الطباعة، اختار منها «حفظ كملف PDF». عرض السعر مش فاتورة ومش محسوب في أي حاجة.</p>' +
-    quoteHeaderHTML('عرض سعر رقم ' + q.no, 'التاريخ: ' + dmy(q.date)) +
+    quoteHeaderHTML('عرض سعر', 'التاريخ: ' + dmy(q.date), 'رقم ' + q.no, 'مرجع ' + (q.code || '')) +
     '<div class="stmt-meta">العميل: ' + esc(who) + (q.phone ? ' • ' + esc(q.phone) : '') + ' • صالح لحد ' + dmy(valid) + '</div>' +
     '<table><thead><tr><th>البيان</th><th class="n">الكمية</th><th class="n">السعر</th><th class="n">الإجمالي</th></tr></thead><tbody>' +
       rows +
@@ -3419,6 +3453,10 @@ function quoteToInvoice(id){
 }
 
 /* ================= فاتورة عميل ================= */
+function saleLineCount(s){
+  if (!s) return 1;
+  return 1 + (saleDisc(s) > 0 ? 1 : 0);
+}
 function showInvoice(saleId){
   var s = byId(state.sales, saleId);
   if (!s) return;
@@ -3431,10 +3469,12 @@ function showInvoice(saleId){
   var fbLine = (lineRaw === undefined || lineRaw === null) ? 'أحمد طه عثمان' : String(lineRaw).trim();
   var order = state.sales.slice().sort(function(a, b){ return String(a.date) < String(b.date) ? -1 : String(a.date) > String(b.date) ? 1 : 0; });
   var idx = order.findIndex(function(x){ return x.id === s.id; });
-  var no = String((idx >= 0 ? idx : 0) + 1).padStart(3, '0');
+  var startNo = Math.max(1, Math.round(toNum((state.settings && state.settings.invoiceStart) || 1)) || 1);
+  var no = String(startNo + (idx >= 0 ? idx : 0)).padStart(3, '0');
   var wmOn = !(state.settings && state.settings.watermark === 'off');
   var wm = wmOn ? '<img class="inv-wm" src="' + wmSrc() + '" alt="">' : '';
-  var html = '<div class="stmt-paper">' + wm + '<div class="inv-content">' +
+  var wmLong = (saleLineCount(s) > 6) ? ' long' : '';
+  var html = '<div class="stmt-paper' + wmLong + '">' + wm + '<div class="inv-content">' +
     '<div class="stmt-actions">' +
       '<button class="btn btn-primary" data-action="printStatement">حفظ PDF</button>' +
       '<button class="btn btn-ghost" data-action="closeStatement">رجوع</button>' +
@@ -3444,7 +3484,7 @@ function showInvoice(saleId){
       '<div>' +
         (logo ? '<img class="inv-logo" src="' + logo + '" alt="">' : '') +
         (fbLine ? '<div class="inv-fb">' + esc(fbLine) + '</div>' : '') +
-        '<h2>' + esc(company) + '</h2><div class="sub">فاتورة رقم ' + no + '</div>' +
+        '<h2>' + esc(company) + '</h2><div class="sub"><span class="inv-no">فاتورة رقم ' + no + '</span><span class="inv-ref">مرجع ' + esc(s.code || '') + '</span></div>' +
       '</div>' +
       '<div class="stmt-side">التاريخ: ' + dmy(s.date) + '</div>' +
     '</div>' +
@@ -3842,6 +3882,7 @@ document.addEventListener('keydown', function(e){
 
 /* ================= التشغيل ================= */
 loadState();
+ensureRefCodes();
 if (lockGet()) showLockScreen(); else render();
 
 /* ================= تشغيل من غير نت (PWA) ================= */
