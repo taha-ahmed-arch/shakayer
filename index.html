@@ -279,6 +279,9 @@ select{appearance:none;background-image:url("data:image/svg+xml;utf8,<svg xmlns=
 .stmt-note{font-size:11.5px;color:var(--muted);margin-top:14px;line-height:1.7}
 @font-face{font-family:'ArefRuqaa';src:url('aref-ruqaa-bold.woff2') format('woff2');font-weight:700;font-style:normal;font-display:swap}
 .inv-logo{width:230px;max-width:100%;height:auto;display:block;margin:0 0 8px}
+.unit-row{display:flex;gap:8px;align-items:center}
+.unit-row input{flex:1 1 auto;min-width:0}
+.unit-row .unit-sel{flex:0 0 96px;width:96px;padding-left:8px}
 .stmt-head>div:first-child{flex:1 1 auto;min-width:0}
 .stmt-paper{position:relative}
 .inv-content{position:relative;z-index:1}
@@ -429,6 +432,55 @@ function recFactor(rec){
   var f = toNum(rec && rec.factor);
   return f > 0 ? f : 1;
 }
+/* وحدات متاحة في الفورم: الأساسية + الشراء + البيع + أي وحدة تانية على الصنف، بشرط يكون ليها معامل */
+function itemUnitChoices(it){
+  var out = [], seen = {};
+  function add(u, f){
+    u = String(u || '').trim(); f = toNum(f);
+    if (!u || !(f > 0) || seen[u]) return;
+    seen[u] = 1; out.push({ u: u, f: f });
+  }
+  if (!it) return out;
+  add(itemBaseUnit(it), 1);
+  add(itemUnit(it, 'buy'), itemFactor(it, 'buy'));
+  add(itemUnit(it, 'sell'), itemFactor(it, 'sell'));
+  (it.units || []).forEach(function(x){ add(x && x.unit, x && x.factor); });
+  return out;
+}
+function unitChoiceFactor(it, u){
+  var f = 0;
+  itemUnitChoices(it).forEach(function(c){ if (c.u === u) f = c.f; });
+  return f;
+}
+function unitSelectHTML(it, kind, chosen){
+  var list = itemUnitChoices(it);
+  var def = itemUnit(it, kind);
+  var val = chosen || def;
+  var ok = false;
+  list.forEach(function(c){ if (c.u === val) ok = true; });
+  if (!ok) val = list.length ? list[0].u : def;
+  return '<select name="unit" class="unit-sel" aria-label="وحدة القياس">' + list.map(function(c){
+    return '<option value="' + esc(c.u) + '"' + (c.u === val ? ' selected' : '') + '>' + esc(c.u) + '</option>';
+  }).join('') + '</select>';
+}
+/* تغيير الوحدة في الفورم: بنحوّل اللي اتكتب بالمعامل، ونحدّث العناوين */
+function changeUnitSel(form, oldUnit){
+  var it = itemObj(fv(form, 'itemId'));
+  var sel = form.querySelector('[name=unit]');
+  if (!sel) return;
+  var nu = sel.value;
+  var fo = unitChoiceFactor(it, oldUnit) || itemFactor(it, form.id === 'formPurchase' ? 'buy' : 'sell');
+  var fn = unitChoiceFactor(it, nu) || fo;
+  if (fo > 0 && fn > 0){
+    var q = form.querySelector('[name=qty]'), pr = form.querySelector('[name=price]');
+    if (q && toNum(q.value) > 0) q.value = round2(toNum(q.value) * fo / fn);
+    if (pr && toNum(pr.value) > 0) pr.value = round2(toNum(pr.value) / fo * fn);
+  }
+  form.dataset.unitPrev = nu;
+  syncUnitLabels(form);
+  if (form.id === 'formSale') updateSalePreview(form); else updatePurchasePreview(form);
+}
+
 /* الكمية بالوحدة الأساسية للمخزون */
 function recBaseQty(rec){ return toNum(rec && rec.qty) * recFactor(rec); }
 function purExtra(p){ return toNum(p && p.extra); }
@@ -1545,7 +1597,12 @@ function openStockItem(itemId){
       return '<button class="row" data-action="' + (isBuy ? 'editPurchase' : 'editSale') + '" data-id="' + e.id + '">' +
         '<span class="l1"><span class="title wrap"><span class="badge ' + (isBuy ? 'brand' : 'pos') + '">' + (isBuy ? 'شراء' : 'بيع') + '</span> ' + esc(party) + '</span>' +
           '<span class="amt">' + (isBuy ? '+' : '−') + q.big + ' <span class="tiny muted">' + q.unit + '</span></span></span>' +
-        '<span class="l2">' + dmy(e.date) + ' • سعر الوحدة ' + fmt(e.price) + ' ج.م</span>' +
+        '<span class="l2">' + dmy(e.date) + ' • ' + (function(){
+          var rec = isBuy ? byId(state.purchases, e.id) : byId(state.sales, e.id);
+          var ownU = rec ? recUnit(rec, isBuy ? 'buy' : 'sell') : bu;
+          var ownQ = rec ? toNum(rec.qty) : e.qty;
+          return fmt(ownQ) + ' ' + esc(ownU) + (ownU !== bu ? ' = ' + fmt(e.qty) + ' ' + esc(bu) : '');
+        })() + ' • تكلفة ' + esc(bu) + ' ' + fmt(e.price) + ' ج.م</span>' +
         '<span class="l3"><span class="badges" style="margin:0"><span class="badge' + (e.balance < 0 ? ' neg' : '') + '">الرصيد بعد الحركة: ' + bal.big + ' ' + bal.unit + '</span></span></span>' +
       '</button>';
     }).join('') : '<p class="small muted">مفيش حركة على الصنف ده.</p>') + '</div>' +
@@ -1700,7 +1757,7 @@ function openSale(sale){
     '<div class="field"><label>العميل</label>' + selectHTML('customerId', custs.map(function(c){ return { id: c.id, label: c.name }; }), custSel, '➕ عميل جديد') + '</div>' +
     newPartyBlockHTML('customer') +
     '<div class="two">' +
-      '<div class="field"><label>الكمية (<span id="saleQtyUnit">' + esc(itemUnit(itemObj(itemSel), 'sell')) + '</span>)</label><input type="number" name="qty" inputmode="decimal" step="any" min="0" value="' + (sale ? sale.qty : '') + '" placeholder="0"></div>' +
+      '<div class="field"><label>الكمية (<span id="saleQtyUnit">' + esc(itemUnit(itemObj(itemSel), 'sell')) + '</span>)</label><div class="unit-row"><input type="number" name="qty" inputmode="decimal" step="any" min="0" value="' + (sale ? sale.qty : '') + '" placeholder="0">' + unitSelectHTML(itemObj(itemSel), 'sell', sale && sale.unit) + '</div></div>' +
       '<div class="field"><label>سعر ال<span id="salePriceUnit">' + esc(itemUnit(itemObj(itemSel), 'sell')) + '</span> (ج.م)</label><input type="number" name="price" inputmode="decimal" step="any" min="0" value="' + (sale ? sale.price : '') + '" placeholder="0"></div>' +
     '</div>' +
     '<div class="preview" id="salePreview"></div>' +
@@ -1715,6 +1772,7 @@ function openSale(sale){
   var form = document.getElementById('formSale');
   toggleBlock(form.querySelector('#newItemBlock'), itemSel === '__new');
   toggleBlock(form.querySelector('#newPartyBlock'), custSel === '__new');
+  syncUnitLabels(form);
   updateSalePreview(form);
 }
 function updateSalePreview(form){
@@ -1729,9 +1787,13 @@ function updateSalePreview(form){
     return;
   }
   var c = avgCostAt(state, itemId, date);
-  var margin = (price - c.avg) * qty;
+  var _itS = itemObj(itemId);
+  var _su = fv(form, 'unit') || itemUnit(_itS, 'sell');
+  var _sf = unitChoiceFactor(_itS, _su); if (!(_sf > 0)) _sf = 1;
+  var margin = (price - c.avg * _sf) * qty;
   box.innerHTML = '<span>الإجمالي: <b>' + fmt(total) + '</b> ج.م</span>' +
-    '<span>متوسط التكلفة: <b>' + fmt(c.avg) + '</b></span>' +
+    '<span>متوسط التكلفة: <b>' + fmt(c.avg) + '</b> لل' + esc(itemBaseUnit(_itS)) + '</span>' +
+    '<span>يخرج من المخزون: <b>' + fmt(qty * _sf) + '</b> ' + esc(itemBaseUnit(_itS)) + '</span>' +
     '<span>الهامش: <b style="color:' + (margin >= 0 ? '#177245' : '#b3261e') + '">' + pf(margin) + '</b> ج.م</span>' +
     (c.fallback ? '<span class="tiny" style="width:100%">مفيش مشتريات للصنف قبل التاريخ ده، فالتكلفة محسوبة على كل المشتريات.</span>' : '');
 }
@@ -1748,10 +1810,13 @@ function saveSaleForm(form){
   if (price <= 0){ toast('اكتب سعر البيع'); return; }
   var editId = form.dataset.id;
   var itObj = itemObj(itemId);
+  var chosenU = fv(form, 'unit') || itemUnit(itObj, 'sell');
+  var chosenF = unitChoiceFactor(itObj, chosenU); if (!(chosenF > 0)) chosenF = itemFactor(itObj, 'sell');
+  if (!(chosenF > 0)){ toast('الوحدة دي مش لها معامل تحويل. ظبط وحدات الصنف الأول.'); return; }
   var rec = {
     id: editId || uid('sale'), date: date, itemId: itemId, customerId: customerId,
     qty: qty, price: price, paid: toNum(fv(form, 'paid')), note: (fv(form, 'note') || '').trim(),
-    unit: itemUnit(itObj, 'sell'), factor: itemFactor(itObj, 'sell')
+    unit: chosenU, factor: chosenF
   };
   if (editId){
     var prev = byId(state.sales, editId);
@@ -1776,7 +1841,7 @@ function openPurchase(p){
     '<div class="field"><label>المورد</label>' + selectHTML('supplierId', sups.map(function(s){ return { id: s.id, label: s.name }; }), supSel, '➕ مورد جديد') + '</div>' +
     newPartyBlockHTML('supplier') +
     '<div class="two">' +
-      '<div class="field"><label>الكمية (<span id="purQtyUnit">' + esc(itemUnit(itemObj(itemSel), 'buy')) + '</span>)</label><input type="number" name="qty" inputmode="decimal" step="any" min="0" value="' + (p ? p.qty : '') + '" placeholder="0"></div>' +
+      '<div class="field"><label>الكمية (<span id="purQtyUnit">' + esc(itemUnit(itemObj(itemSel), 'buy')) + '</span>)</label><div class="unit-row"><input type="number" name="qty" inputmode="decimal" step="any" min="0" value="' + (p ? p.qty : '') + '" placeholder="0">' + unitSelectHTML(itemObj(itemSel), 'buy', p && p.unit) + '</div></div>' +
       '<div class="field"><label>سعر ال<span id="purPriceUnit">' + esc(itemUnit(itemObj(itemSel), 'buy')) + '</span> (ج.م)</label><input type="number" name="price" inputmode="decimal" step="any" min="0" value="' + (p ? p.price : '') + '" placeholder="0"></div>' +
     '</div>' +
     '<div class="two">' +
@@ -1803,6 +1868,7 @@ function openPurchase(p){
   var form = document.getElementById('formPurchase');
   toggleBlock(form.querySelector('#newItemBlock'), itemSel === '__new');
   toggleBlock(form.querySelector('#newPartyBlock'), supSel === '__new');
+  syncUnitLabels(form);
   updatePurchasePreview(form);
 }
 function updatePurchasePreview(form){
@@ -1815,15 +1881,18 @@ function updatePurchasePreview(form){
   var goods = qty * price, landed = goods + extra;
   var waste = qty > 0 ? Math.min(Math.max(mode === 'qty' ? wVal : qty * wVal / 100, 0), qty) : 0;
   var usable = Math.max(qty - waste, 0);
-  var unit = usable > 0 ? landed / usable : 0;
+  var _itP = itemObj(fv(form, 'itemId'));
+  var _cu = fv(form, 'unit') || itemUnit(_itP, 'buy');
+  var _cf = unitChoiceFactor(_itP, _cu); if (!(_cf > 0)) _cf = 1;
+  var unit = usable > 0 ? landed / (usable * _cf) : 0;
   var html = '<span>البضاعة: <b>' + fmt(goods) + '</b> ج.م</span>';
   if (extra > 0) html += '<span>المصاريف: <b>' + fmt(extra) + '</b> ج.م</span>';
   if (extra > 0 || waste > 0) html += '<span>إجمالي التكلفة: <b>' + fmt(landed) + '</b> ج.م</span>';
   if (waste > 0){
-    var _pu = itemUnit(itemObj(fv(form, 'itemId')), 'buy');
-    var _bu = itemBaseUnit(itemObj(fv(form, 'itemId')));
+    var _pu = _cu;
+    var _bu = itemBaseUnit(_itP);
     html += '<span>الهالك: <b>' + fmt(waste) + '</b> ' + esc(_pu) + ' (' + (qty > 0 ? fmt((waste / qty) * 100) : '0') + '%)</span>' +
-      '<span>الصافي للبيع: <b>' + fmt(usable) + '</b> ' + esc(_bu) + '</span>';
+      '<span>الصافي للبيع: <b>' + fmt(usable * _cf) + '</b> ' + esc(_bu) + '</span>';
   }
   if (usable > 0) html += '<span>تكلفة ' + esc(itemBaseUnit(itemObj(fv(form, 'itemId')))) + ' الحقيقية: <b>' + fmt(unit) + '</b> ج.م</span>';
   html += '<span>المتبقي للمورد: <b>' + fmt(Math.max(goods - paid, 0)) + '</b> ج.م</span>';
@@ -1842,7 +1911,10 @@ function savePurchaseForm(form){
   if (price <= 0){ toast('اكتب سعر الشراء'); return; }
   var editId = form.dataset.id;
   var itPur = itemObj(itemId);
-  var rec = { id: editId || uid('pur'), date: date, itemId: itemId, supplierId: supplierId, qty: qty, price: price, paid: toNum(fv(form, 'paid')), note: (fv(form, 'note') || '').trim(), unit: itemUnit(itPur, 'buy'), factor: itemFactor(itPur, 'buy'), extra: toNum(fv(form, 'extra')), extraNote: (fv(form, 'extraNote') || '').trim(), dueDate: fv(form, 'dueDate') || '', wasteMode: (fv(form, 'wasteMode') === 'qty' ? 'qty' : 'pct'), wasteVal: toNum(fv(form, 'wasteVal')) };
+  var chosenU = fv(form, 'unit') || itemUnit(itPur, 'buy');
+  var chosenF = unitChoiceFactor(itPur, chosenU); if (!(chosenF > 0)) chosenF = itemFactor(itPur, 'buy');
+  if (!(chosenF > 0)){ toast('الوحدة دي مش لها معامل تحويل. ظبط وحدات الصنف الأول.'); return; }
+  var rec = { id: editId || uid('pur'), date: date, itemId: itemId, supplierId: supplierId, qty: qty, price: price, paid: toNum(fv(form, 'paid')), note: (fv(form, 'note') || '').trim(), unit: chosenU, factor: chosenF, extra: toNum(fv(form, 'extra')), extraNote: (fv(form, 'extraNote') || '').trim(), dueDate: fv(form, 'dueDate') || '', wasteMode: (fv(form, 'wasteMode') === 'qty' ? 'qty' : 'pct'), wasteVal: toNum(fv(form, 'wasteVal')) };
   if (editId){ var i = state.purchases.findIndex(function(p){ return p.id === editId; }); if (i >= 0) state.purchases[i] = rec; }
   else state.purchases.push(rec);
   save(); closeSheet(); render(true); toast('تم حفظ الشراء');
@@ -2817,7 +2889,25 @@ function syncUnitLabels(form){
   var sel = form.querySelector('[name=itemId]');
   if (!sel) return;
   var it = itemObj(sel.value);
-  var u = itemUnit(it, kind);
+  var uSel = form.querySelector('[name=unit]');
+  var changed = form.dataset.lastItem !== sel.value;
+  form.dataset.lastItem = sel.value;
+  if (uSel){
+    var list = itemUnitChoices(it);
+    var keep = false;
+    list.forEach(function(c){ if (c.u === uSel.value) keep = true; });
+    var same = uSel.options.length === list.length;
+    if (same){ for (var _i = 0; _i < list.length; _i++){ if (uSel.options[_i].value !== list[_i].u){ same = false; break; } } }
+    if (changed || !same || !keep){
+      uSel.innerHTML = list.map(function(c){ return '<option value="' + esc(c.u) + '">' + esc(c.u) + '</option>'; }).join('');
+      var def = itemUnit(it, kind);
+      var has = false;
+      list.forEach(function(c){ if (c.u === def) has = true; });
+      uSel.value = has ? def : (list.length ? list[0].u : def);
+    }
+  }
+  var u = (uSel && uSel.value) ? uSel.value : itemUnit(it, kind);
+  form.dataset.unitPrev = u;
   var qEl = document.getElementById(kind === 'buy' ? 'purQtyUnit' : 'saleQtyUnit');
   var pEl = document.getElementById(kind === 'buy' ? 'purPriceUnit' : 'salePriceUnit');
   if (qEl) qEl.textContent = u;
@@ -2828,6 +2918,7 @@ function syncUnitLabels(form){
 document.addEventListener('change', function(e){
   var el = e.target;
   if (el.name === 'itemId'){ syncUnitLabels(el.closest('form')); }
+  if (el.name === 'unit'){ var _f = el.closest('form'); if (_f) changeUnitSel(_f, _f.dataset.unitPrev || ''); return; }
   if (el.id === 'importFile'){ handleImportFile(el); return; }
   if (el.id === 'wmFile'){ handleWmFile(el); return; }
   if (el.id === 'goalMonth'){ ui.goalMonth = el.value; render(true); return; }
